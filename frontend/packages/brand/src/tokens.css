@@ -1,0 +1,232 @@
+/* HackerEarth Design System v1: the only colours, faces, sizes, spaces and radii used here. */
+@import "@fontsource-variable/bricolage-grotesque";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/jetbrains-mono";
+
+:root {
+  /* Foundation */
+  --bg: #fbf9f3;
+  --bg-card: #ffffff;
+  --bg-dark: #020109;
+  --text: #020109;
+  --text-muted: #545459;
+  /* Accents: navy for links and structure, orange for the one primary action, lime rarely */
+  --accent: #13255d;
+  --cta: #ff5722;
+  --lime: #c7f252;
+  /* State (never a brand accent) */
+  --state-error: #dc2626;
+  --state-error-bg: #fee2e2;
+  --state-warning: #f59e0b;
+  --state-warning-bg: #fef3c7;
+  --state-success: #059669;
+  --state-success-bg: #d1fae5;
+  /* On dark */
+  --text-on-dark-muted: #a5a5ad;
+  /* Derived with color-mix, as the kit asks, instead of new hex values */
+  --hairline: color-mix(in srgb, var(--text) 10%, transparent);
+  --hairline-strong: color-mix(in srgb, var(--text) 18%, transparent);
+  --navy-4: color-mix(in srgb, var(--accent) 4%, var(--bg-card));
+  --navy-8: color-mix(in srgb, var(--accent) 8%, var(--bg-card));
+  --navy-14: color-mix(in srgb, var(--accent) 14%, var(--bg-card));
+  --navy-22: color-mix(in srgb, var(--accent) 22%, var(--bg-card));
+  --navy-55: color-mix(in srgb, var(--accent) 55%, var(--bg-card));
+  --cta-pressed: color-mix(in srgb, var(--cta) 86%, var(--text));
+
+  /* Type */
+  --font-display: "Bricolage Grotesque Variable", "Inter", system-ui, sans-serif;
+  --font-body: "Geist Variable", "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --size-h3: 26px;
+  --size-h4: 20px;
+  --size-body: 16px;
+  --size-ui: 14px;
+  --size-eyebrow: 12px;
+  --size-label: 11px;
+
+  /* Spacing: multiples of 4 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Radii */
+  --radius-tag: 4px;
+  --radius-util: 6px;
+  --radius-input: 8px;
+  --radius-cta: 10px;
+  --radius-card-sm: 12px;
+  --radius-card: 16px;
+  --radius-hero: 20px;
+  --radius-pill: 100px;
+
+  --focus-ring: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--accent);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: var(--size-body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  margin: 0;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Emphasis is a colour change, never bold or italic (kit: pop-colour pattern). */
+em.pop {
+  font-style: normal;
+  color: var(--cta);
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: var(--size-eyebrow);
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.label {
+  font-family: var(--font-mono);
+  font-size: var(--size-label);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The kit's two buttons: orange primary, and text with an underline. No ghost button. */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius-cta);
+  background: var(--cta);
+  color: var(--bg-card);
+  font-size: var(--size-ui);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+.btn-primary:hover {
+  background: var(--cta-pressed);
+}
+.btn-primary:active {
+  transform: translateY(1px);
+}
+.btn-primary:disabled {
+  background: var(--navy-22);
+  color: var(--text-muted);
+  cursor: not-allowed;
+  transform: none;
+}
+
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--space-1);
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: var(--size-ui);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  border-radius: var(--radius-util);
+}
+.btn-link:hover {
+  color: var(--accent);
+  text-decoration-thickness: 2px;
+}
+.btn-link:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+/* Small utility icon buttons (attach, close): 6px radius per the kit. */
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-util);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.icon-btn:hover {
+  background: var(--navy-8);
+  color: var(--accent);
+}
+.icon-btn[aria-pressed="true"] {
+  background: var(--navy-14);
+  color: var(--accent);
+}
+.icon-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

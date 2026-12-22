@@ -1,0 +1,216 @@
+{
+ "title": "ContextCon",
+ "organiser": "Yugabyte",
+ "summary": "ContextCon is a worldwide virtual hackathon for developers building agentic apps with collective memory, shared knowledge and full decision traces on Meko Context Engine, built on YugabyteDB. Participants pick one of eight themes and compete for a $10,000 prize pool.",
+ "phases": [
+  {
+   "name": "Registration opens & build begins",
+   "description": "Sign up, form a team of 1\u20134, get free Meko access and start building.",
+   "quote": "Nov 7, 2026",
+   "start_date": "2026-11-07",
+   "start_time": null,
+   "end_date": null,
+   "end_time": null,
+   "timezone": null,
+   "precision": "day"
+  },
+  {
+   "name": "Submissions due",
+   "description": "Demo video, repository and documentation, 11:59 PM PT.",
+   "quote": "Jan 17, 2027",
+   "start_date": "2027-01-17",
+   "start_time": "23:59",
+   "end_date": null,
+   "end_time": null,
+   "timezone": "PT",
+   "precision": "exact"
+  },
+  {
+   "name": "Judging",
+   "description": "Yugabyte experts review every submission.",
+   "quote": "Jan 18\u201324, 2027",
+   "start_date": "2027-01-18",
+   "start_time": null,
+   "end_date": "2027-01-24",
+   "end_time": null,
+   "timezone": null,
+   "precision": "day"
+  },
+  {
+   "name": "Final Demo Day",
+   "description": "Finalists demo their builds live to the judges, online.",
+   "quote": "Date TBD",
+   "start_date": null,
+   "start_time": null,
+   "end_date": null,
+   "end_time": null,
+   "timezone": null,
+   "precision": "tbd"
+  },
+  {
+   "name": "Winners announced",
+   "description": "Results shared live online and on this page.",
+   "quote": "Feb 2027",
+   "start_date": "2027-02-01",
+   "start_time": null,
+   "end_date": null,
+   "end_time": null,
+   "timezone": null,
+   "precision": "month"
+  }
+ ],
+ "facts": [
+  {
+   "topic": "eligibility",
+   "text": "Open to developers from anywhere in the world aged 18 or older; students, professionals and indie builders welcome.",
+   "quote": "Developers from anywhere in the world, aged 18 or older. Students, professionals and indie builders are all welcome."
+  },
+  {
+   "topic": "cost",
+   "text": "The hackathon is free to enter, and you can start on Meko for free.",
+   "quote": "No. The hackathon is free to enter, and you can start on Meko for free."
+  },
+  {
+   "topic": "team_size",
+   "text": "Build solo or in a team of up to four people.",
+   "quote": "Build solo or in a team of up to four people."
+  },
+  {
+   "topic": "mode",
+   "text": "ContextCon is fully virtual; build and submit from anywhere.",
+   "quote": "Yes. ContextCon is fully virtual, so you can build and submit from anywhere."
+  },
+  {
+   "topic": "registration",
+   "text": "To register you need your name, email, company, LinkedIn profile and GitHub profile.",
+   "quote": "Name, email, company, LinkedIn profile and GitHub profile."
+  },
+  {
+   "topic": "submission",
+   "text": "Submit a link to a recorded video walkthrough of your project, under 5 minutes.",
+   "quote": "**Recorded demo**A link to a video walkthrough of your project, under 5 minutes."
+  },
+  {
+   "topic": "submission",
+   "text": "Submit a GitHub repository with public or open-source code and setup instructions.",
+   "quote": "**GitHub repository**Public or open-source code with setup instructions."
+  },
+  {
+   "topic": "submission",
+   "text": "Documentation is optional: architecture, how you use Meko, and any token or relevance metrics measured.",
+   "quote": "**Documentation optional**Architecture, how you use Meko, and any token or relevance metrics you measured."
+  },
+  {
+   "topic": "judging",
+   "text": "Use of Meko is worth 30% of the score.",
+   "quote": "### Use of Meko\n\n30%"
+  },
+  {
+   "topic": "judging",
+   "text": "Impact & usefulness is worth 25%: a real problem solved for real users.",
+   "quote": "A real problem, solved for real users."
+  },
+  {
+   "topic": "judging",
+   "text": "Technical execution is worth 20%: working demo, code quality and architecture.",
+   "quote": "Working demo, code quality and architecture."
+  },
+  {
+   "topic": "judging",
+   "text": "Innovation is worth 15%: a fresh take on multi-agent memory and shared context.",
+   "quote": "A fresh take on multi-agent memory and shared context."
+  },
+  {
+   "topic": "judging",
+   "text": "Presentation is worth 10%: clear demo video and documentation.",
+   "quote": "Clear demo video and documentation."
+  },
+  {
+   "topic": "judging",
+   "text": "Submissions are reviewed by Yugabyte experts.",
+   "quote": "Yugabyte experts review every submission."
+  },
+  {
+   "topic": "prize",
+   "text": "Total prize pool is $10,000 across five awards open to every theme; solo builders and teams compete for the same prizes.",
+   "quote": "Five awards, open to every theme. Solo builders and teams compete for the same prizes."
+  },
+  {
+   "topic": "prize",
+   "text": "Grand prize (best overall build): $4,000.",
+   "quote": "Grand prize**$4,000**"
+  },
+  {
+   "topic": "prize",
+   "text": "Runner-up: $2,500.",
+   "quote": "Runner-up**$2,500**"
+  },
+  {
+   "topic": "prize",
+   "text": "Second runner-up: $1,500.",
+   "quote": "Second runner-up**$1,500**"
+  },
+  {
+   "topic": "prize",
+   "text": "Best use of shared memory special award: $1,000.",
+   "quote": "Best use of shared memory**$1,000**"
+  },
+  {
+   "topic": "prize",
+   "text": "People's choice award, voted by the community: $1,000.",
+   "quote": "People\u2019s choice**$1,000**"
+  },
+  {
+   "topic": "rule",
+   "text": "Every project must use Meko as its context layer; it can be paired with any model and any MCP client.",
+   "quote": "Yes. Every project must use Meko as its context layer. You can pair it with any model and any MCP client."
+  },
+  {
+   "topic": "rule",
+   "text": "Financial planning and medical record themes must use synthetic data only.",
+   "quote": "Synthetic data only, for example from open synthetic-patient generators. Not for clinical use."
+  },
+  {
+   "topic": "track",
+   "text": "Eight themes: six domain challenges and two open challenges usable in any domain; pick one.",
+   "quote": "Six domain challenges and two open challenges you can take into any domain. Every project uses Meko as its context layer."
+  },
+  {
+   "topic": "track",
+   "text": "Themes: Coding agents and ADLC, Agentic support, Agentic fraud detection, Agentic marketing, Financial planning, Medical record management, Best auditability, Token efficiency.",
+   "quote": "01Coding agents and ADLC"
+  },
+  {
+   "topic": "other",
+   "text": "If you run out of Meko credits, you can request additional credits via Discord.",
+   "quote": "If you are out of credits and if you need additional meko credits, you can submit your request via discord"
+  },
+  {
+   "topic": "contact",
+   "text": "For help, write to support@hackerearth.com.",
+   "quote": "Still stuck? Write to support@hackerearth.com."
+  }
+ ],
+ "faqs": [
+  {
+   "question": "Who can participate?",
+   "answer": "Developers from anywhere in the world, aged 18 or older. Students, professionals and indie builders are all welcome."
+  },
+  {
+   "question": "Does it cost anything?",
+   "answer": "No. The hackathon is free to enter, and you can start on Meko for free."
+  },
+  {
+   "question": "How big can my team be?",
+   "answer": "Build solo or in a team of up to four people."
+  },
+  {
+   "question": "Do I have to use Meko?",
+   "answer": "Yes. Every project must use Meko as its context layer. You can pair it with any model and any MCP client. Claude, Cursor and Codex are supported today."
+  },
+  {
+   "question": "Is the hackathon online?",
+   "answer": "Yes. ContextCon is fully virtual, so you can build and submit from anywhere."
+  }
+ ]
+}

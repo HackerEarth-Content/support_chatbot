@@ -1,0 +1,50 @@
+# Paid eval gate (about $0.05 a run): the input guard against the red-team set, only when a
+# change can move it. Needs the ANTHROPIC_API_KEY repository secret (not available to pull
+# requests from forks, so those skip it). Agent and grounding evals need a loaded help centre
+# and run against staging instead.
+name: eval-gate
+
+on:
+  pull_request:
+    paths:
+      - backend/services/input_guard.py
+      - backend/services/agent.py
+      - backend/services/output_guard.py
+      - backend/core/config.py
+      - backend/evals/**
+      - backend/pyproject.toml
+      - backend/uv.lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  input-guard:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DATABASE_URL: postgresql://unused@localhost/unused  # the gate needs no database
+      HUBSPOT_SERVICE_KEY: ci-unused
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run python -m evals.gate
+        env:
+          DATA_DIR: ${{ runner.temp }}/eval-data  # reports, uploaded below
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: input-guard-report
+          path: ${{ runner.temp }}/eval-data/input_guard/

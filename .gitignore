@@ -1,0 +1,25 @@
+.env
+data/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+dist/
+.idea/
+
+# Internal planning and tracking notes (README.md stays tracked)
+PLAN.md
+APP_PLAN.md
+PROGRESS.md
+BACKLOG.md
+
+# Secrets, dumps and logs
+.env.*
+!.env.example
+*.dump
+*.log
+.claude/
+
+# Third-party papers are not ours to redistribute
+research_paper/

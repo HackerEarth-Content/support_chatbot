@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Development only (not in the build): a stand-in host page that mounts the widget the way
+     the platform will. Open /demo.html (development API) or /demo.html#token=<test JWT>. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>Widget host (development)</title>
+    <style>
+      body { margin: 0; min-height: 100vh; background: #fbf9f3; font: 16px system-ui; color: #545459; }
+      p { padding: 24px; }
+    </style>
+  </head>
+  <body>
+    <p>Development host page. The support launcher is at the bottom right.</p>
+    <script type="module">
+      import "/src/embed.ts";
+      // A token in the URL (#token=...) wins; otherwise the API's development-only route signs one.
+      const given = new URLSearchParams(location.hash.slice(1)).get("token");
+      // One token (one test user) per tab session, so conversations stay yours across reloads.
+      const getToken = async () => {
+        if (given) return given;
+        const kept = sessionStorage.getItem("demo:token");
+        if (kept && JSON.parse(atob(kept.split(".")[1])).exp * 1000 > Date.now() + 60_000) return kept;
+        const response = await fetch("/v1/dev/chat-token", { method: "POST" });
+        if (!response.ok) throw new Error("No #token given and the API is not in development mode");
+        const { token } = await response.json();
+        sessionStorage.setItem("demo:token", token);
+        return token;
+      };
+      const widget = window.HackerEarthSupport.mount({
+        widgetUrl: "/widget.html",
+        apiBase: location.origin,
+        getToken,
+        supportUrl: "https://www.hackerearth.com/",
+      });
+      if (new URLSearchParams(location.search).has("open")) widget.open();
+    </script>
+  </body>
+</html>

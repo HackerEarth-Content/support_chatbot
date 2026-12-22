@@ -1,0 +1,70 @@
+# Local stack: Postgres, then migrations, then the API. Production uses managed Postgres and
+# runs the same image: `alembic upgrade head` as a release step, then the API container.
+services:
+  redis:
+    image: redis:8
+    # Community context only: no snapshots, no append-only file, evict oldest when full.
+    command: ["redis-server", "--save", "", "--appendonly", "no",
+              "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6380:6379"
+
+  migrate:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-${DATABASE_URL:?set DATABASE_URL in backend/.env}}
+    # COMPOSE_DATABASE_URL: the same database as seen from a container, for a database on this
+    # machine (host.docker.internal instead of localhost). Unset = DATABASE_URL as is.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-${DATABASE_URL:?set DATABASE_URL in backend/.env}}
+      # development: API docs and the widget demo's test-token route. Set production in .env to deploy.
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      REDIS_URL: redis://redis:6379/0
+      SCREENSHOT_LOCAL_DIR: /tmp/screenshots  # the app user cannot write under /app
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+    restart: unless-stopped
+    stop_grace_period: 100s
+
+  # The ops console (frontend/apps/console), proxying /v1 to the api service.
+  console:
+    build:
+      context: ../frontend
+      dockerfile: apps/console/Dockerfile
+    environment:
+      API_UPSTREAM: http://api:8000
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # The chat widget (frontend/apps/widget), proxying /v1 to the api service. With WITH_DEMO, / is
+  # a stand-in host page with the widget open. Build without WITH_DEMO in production.
+  widget:
+    build:
+      context: ../frontend
+      dockerfile: apps/widget/Dockerfile
+      args:
+        WITH_DEMO: "true"
+    environment:
+      API_UPSTREAM: http://api:8000
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      - api
+    restart: unless-stopped
+

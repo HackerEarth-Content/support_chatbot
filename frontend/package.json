@@ -1,0 +1,16 @@
+{
+  "name": "support-assistant-frontend",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "dev:widget": "pnpm --filter @support/widget dev",
+    "dev:console": "pnpm --filter @support/console dev",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm -r build"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  }
+}

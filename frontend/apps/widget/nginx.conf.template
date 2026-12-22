@@ -1,0 +1,37 @@
+# Rendered at start by the nginx image (substitutes API_UPSTREAM and FRAME_ANCESTORS).
+server {
+    listen 8080;
+    server_tokens off;
+    root /usr/share/nginx/html;
+
+    add_header Content-Security-Policy "default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors ${FRAME_ANCESTORS}; base-uri 'none'; form-action 'self'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # The chat API, same origin. Replies are event streams: no buffering, long reads.
+    location /v1/ {
+        proxy_pass ${API_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        client_max_body_size 12m;
+    }
+
+    # The local-only demo host page (WITH_DEMO) mounts the widget from an inline script.
+    location = / {
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'" always;
+        try_files /index.html =404;  # served here, so this CSP applies (an index redirect would not)
+        expires -1;
+    }
+
+    location /assets/ {
+        expires 1y;
+    }
+    # embed.js keeps a stable name, so host pages always revalidate it.
+    location / {
+        expires -1;
+    }
+}

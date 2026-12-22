@@ -1,0 +1,29 @@
+{
+  "name": "@support/brand",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "HackerEarth Design System v1 tokens and fonts, icons, and the JSON HTTP helper shared by the widget and the ops console.",
+  "exports": {
+    "./tokens.css": "./src/tokens.css",
+    "./http": "./src/http.ts",
+    "./icons": "./src/icons.tsx",
+    "./assets/*": "./src/assets/*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.2",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1"
+  },
+  "peerDependencies": {
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "react": "^19.3.1",
+    "typescript": "~5.9.3"
+  }
+}

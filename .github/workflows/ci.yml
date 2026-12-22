@@ -1,0 +1,36 @@
+# Lint and tests (migrations included) on every pull request and on main. No secrets needed: the tests
+# fake every model and HubSpot call.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    # The tests start their own Postgres container (testcontainers; the runner has Docker),
+    # migrate it and check the migrations match the models.
+    env:
+      HUBSPOT_SERVICE_KEY: ci-unused
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run pytest -q
