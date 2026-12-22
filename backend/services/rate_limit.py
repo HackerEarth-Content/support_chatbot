@@ -114,13 +114,12 @@ async def check_rate_limit(
     rows = _window_keys(action, caller, ip_hash, now)
     if not rows:
         return
-    # Shared (global) windows are counted only for requests that pass the caller's own limits,
-    # so one flooder's rejected requests can't use up everyone's quota.
-    own = [(limit, row) for limit, row in rows if limit.scope != "global"]
-    shared = [(limit, row) for limit, row in rows if limit.scope == "global"]
+    # Narrowest window first, stopping at the first one exceeded: a rejected request must not
+    # use up quota that others share (a campus IP, a company, everyone).
     async with session_factory() as session, session.begin():
         counts, exceeded = {}, []
-        for group in (own, shared):
+        for scope in ("user", "ip", "tenant", "global"):
+            group = [(limit, row) for limit, row in rows if limit.scope == scope]
             if not group or exceeded:
                 continue
             statement = insert(RateLimitWindow).values([row for _, row in group])

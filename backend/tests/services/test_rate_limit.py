@@ -64,3 +64,25 @@ async def test_rejected_requests_do_not_use_up_the_shared_quota(session_factory)
         )
 
     assert count <= 3  # only the requests within the flooder's own per-minute limit
+
+
+async def test_a_rejected_customer_does_not_use_up_their_companys_quota(session_factory):
+    customer = Caller("7" * 64, Persona.RECRUITER, Channel.PLATFORM, "acme")
+    for _ in range(20):
+        with contextlib.suppress(HTTPException):
+            await check_rate_limit(session_factory, "message", customer, "6" * 64)
+
+    async with session_factory() as session:
+        counts = dict(
+            (
+                await session.execute(
+                    select(RateLimitWindow.key, RateLimitWindow.count).where(
+                        RateLimitWindow.key.in_(
+                            ["message:tenant:acme:86400", f"message:ip:{'6' * 64}:60"]
+                        )
+                    )
+                )
+            ).all()
+        )
+
+    assert counts == {"message:tenant:acme:86400": 15, f"message:ip:{'6' * 64}:60": 15}
