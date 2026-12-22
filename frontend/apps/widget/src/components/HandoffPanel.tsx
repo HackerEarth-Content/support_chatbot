@@ -33,7 +33,8 @@ export function HandoffPanel({ draft, confirm, onClose }: Props) {
           live &&
           (setSummary(drafted.summary ?? ""), setEmailRequired(drafted.emailRequired), setStep({ kind: "editing", error: null })),
       )
-      .catch(() => live && setStep({ kind: "editing", error: null })); // write it yourself
+      // No draft: write it yourself. Ask for an email too, as we can't tell if the token has one.
+      .catch(() => live && (setEmailRequired(true), setStep({ kind: "editing", error: null })));
     return () => {
       live = false;
     };

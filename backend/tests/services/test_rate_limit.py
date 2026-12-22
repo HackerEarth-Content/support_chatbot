@@ -1,11 +1,13 @@
 """Tests for the shared request rate limits."""
 
+import contextlib
+
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from core.auth import Caller
-from core.orm import Channel, Persona, SecurityEvent
+from core.orm import Channel, Persona, RateLimitWindow, SecurityEvent
 from services.rate_limit import LIMITS, check_rate_limit
 
 _CANDIDATE = Caller(
@@ -48,3 +50,17 @@ def test_candidate_limits_are_stricter_than_customer_limits():
         )
 
     assert per_minute("community") < per_minute("customer")
+
+
+async def test_rejected_requests_do_not_use_up_the_shared_quota(session_factory):
+    flooder = Caller("9" * 64, Persona.COMMUNITY, Channel.COMMUNITY_PAGE, None)
+    for _ in range(10):
+        with contextlib.suppress(HTTPException):
+            await check_rate_limit(session_factory, "draft", flooder, "8" * 64)
+
+    async with session_factory() as session:
+        count = await session.scalar(
+            select(RateLimitWindow.count).where(RateLimitWindow.key == "draft:global:all:60")
+        )
+
+    assert count <= 3  # only the requests within the flooder's own per-minute limit

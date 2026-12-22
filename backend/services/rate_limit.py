@@ -114,13 +114,21 @@ async def check_rate_limit(
     rows = _window_keys(action, caller, ip_hash, now)
     if not rows:
         return
-    statement = insert(RateLimitWindow).values([row for _, row in rows])
-    statement = statement.on_conflict_do_update(
-        index_elements=["key", "window_start"], set_={"count": RateLimitWindow.count + 1}
-    ).returning(RateLimitWindow.key, RateLimitWindow.count)
+    # Shared (global) windows are counted only for requests that pass the caller's own limits,
+    # so one flooder's rejected requests can't use up everyone's quota.
+    own = [(limit, row) for limit, row in rows if limit.scope != "global"]
+    shared = [(limit, row) for limit, row in rows if limit.scope == "global"]
     async with session_factory() as session, session.begin():
-        counts = dict((await session.execute(statement)).all())
-        exceeded = [(limit, row) for limit, row in rows if counts[row["key"]] > limit.max_requests]
+        counts, exceeded = {}, []
+        for group in (own, shared):
+            if not group or exceeded:
+                continue
+            statement = insert(RateLimitWindow).values([row for _, row in group])
+            statement = statement.on_conflict_do_update(
+                index_elements=["key", "window_start"], set_={"count": RateLimitWindow.count + 1}
+            ).returning(RateLimitWindow.key, RateLimitWindow.count)
+            counts |= dict((await session.execute(statement)).all())
+            exceeded = [(lim, row) for lim, row in group if counts[row["key"]] > lim.max_requests]
         if not exceeded:
             return
         newly = [limit for limit, row in exceeded if counts[row["key"]] == limit.max_requests + 1]
