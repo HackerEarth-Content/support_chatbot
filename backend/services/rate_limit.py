@@ -68,6 +68,11 @@ LIMITS: dict[str, dict[str, tuple[Limit, ...]]] = {
         "customer": (Limit("user", 30, MINUTE), Limit("ip", 600, MINUTE)),
         "all": (),
     },
+    "draft": {  # each handoff note is a model call
+        "community": (Limit("user", 3, MINUTE), Limit("user", 10, DAY), Limit("ip", 60, MINUTE)),
+        "customer": (Limit("user", 5, MINUTE), Limit("user", 50, DAY), Limit("ip", 120, MINUTE)),
+        "all": (Limit("global", 120, MINUTE),),
+    },
     "read": {  # transcripts and stream resumes
         "community": (Limit("user", 30, MINUTE), Limit("ip", 300, MINUTE)),
         "customer": (Limit("user", 60, MINUTE), Limit("ip", 600, MINUTE)),

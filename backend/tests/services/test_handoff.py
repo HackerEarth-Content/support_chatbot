@@ -1,6 +1,8 @@
 """A confirmed handoff becomes one HubSpot ticket, linked to the customer's contact."""
 
 import json
+from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -8,8 +10,8 @@ from sqlalchemy import select
 
 from core.auth import Caller
 from core.config import settings
-from core.orm import Channel, Conversation, Handoff, HandoffTrigger, Message, Persona
-from services import handoff
+from core.orm import Channel, Conversation, Handoff, HandoffTrigger, Message, Persona, ServiceMode
+from services import handoff, service_mode
 
 _CALLER = Caller("e" * 64, Persona.RECRUITER, Channel.PLATFORM, "acme", email="ravi@acme.com")
 
@@ -182,7 +184,12 @@ async def test_a_candidate_ticket_carries_their_reply_address_and_stores_no_text
 
     assert ticket == ("7001", True)
     content = requests[-1][1]["properties"]["content"]
-    assert content.startswith("Candidate chat handoff. Reply to: asha@example.com.")
+    assert content.startswith(
+        "Candidate chat handoff. Reply to: asha@example.com (typed by the user, not verified)."
+    )
+    # A typed address never looks up or links a CRM contact.
+    assert [path for path, _ in requests] == ["/crm/v3/objects/tickets"]
+    assert "associations" not in requests[-1][1]
     assert "user: Please extend my test" in content
     async with session_factory() as session:
         stored = await session.get(Conversation, conversation.id)
@@ -264,3 +271,19 @@ async def test_sending_without_hubspot_configured_counts_as_a_failed_ticket(
 
     [row] = await _handoff_rows(session_factory)
     assert row.status == "failed"
+
+
+async def test_no_note_is_drafted_by_the_model_when_the_kill_switch_is_on(
+    session_factory, monkeypatch
+):
+    async def off(_):
+        return SimpleNamespace(mode=ServiceMode.OFF)
+
+    monkeypatch.setattr(service_mode, "current_state", off)
+    client = None  # any model call would fail on this
+
+    note = await handoff.draft_summary(
+        session_factory, client, uuid4(), _CANDIDATE, transcript="user: help"
+    )
+
+    assert note is None

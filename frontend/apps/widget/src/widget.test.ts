@@ -93,6 +93,11 @@ describe("answerToRate", () => {
     expect(answerToRate(state)).toBe("r1"); // not asked again under r2
   });
 
+  it("asks under an answer that also opens the handoff form", () => {
+    const state = reply(initialChat(), "r1", "No re-attempts after the window", ["handoff:action_request"]);
+    expect(answerToRate(state)).toBe("r1");
+  });
+
   it("never asks under a reply that a rule sent straight to support", () => {
     const state = reply(initialChat(), "r1", "This needs someone from support", ["handoff:asked_for_human"]);
     expect(answerToRate(state)).toBeNull();

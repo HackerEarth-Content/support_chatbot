@@ -337,7 +337,7 @@ async def _candidate_transcript(conversation_id: UUID, caller) -> str | None:
 @router.post("/{conversation_id}/handoff/draft")
 async def draft_handoff(
     conversation_id: UUID,
-    caller: Annotated[Caller, Depends(rate_limited("feedback"))],
+    caller: Annotated[Caller, Depends(rate_limited("draft"))],
     session: SessionDep,
     request: Request,
 ) -> HandoffDraft:

@@ -40,8 +40,10 @@ from core.orm import (
     HandoffTrigger,
     Message,
     Persona,
+    ServiceMode,
     Topic,
 )
+from services import service_mode
 from services.history_summary import ask_haiku
 from services.redaction import aredact
 
@@ -175,6 +177,8 @@ async def draft_summary(
     """The note the user is asked to confirm; None if the conversation is empty or the model
     failed (the user can then write their own). transcript: a candidate's recent turns (theirs
     are not stored); customers' come from the database."""
+    if (await service_mode.current_state(session_factory)).mode != ServiceMode.NORMAL:
+        return None  # kill switch or spend cap: no model calls, the user writes the note
     if transcript is None:
         transcript = await _transcript(session_factory, conversation_id)
     if not transcript:
@@ -206,7 +210,10 @@ async def create_ticket(
     Candidates: pass their recent turns as transcript; contact_email is used when the token
     carries none. Neither is stored here.
     """
-    email = caller.email or contact_email
+    # Only the signed token's address may link a CRM contact: a typed one could be anyone's.
+    reply_to = None
+    if not caller.email and contact_email:
+        reply_to = f"{contact_email} (typed by the user, not verified)"
     try:
         if not settings.HUBSPOT_TICKETS_KEY:  # still counted: the user pressed Send for nothing
             raise HandoffUnavailableError("handoff is not configured")
@@ -218,14 +225,16 @@ async def create_ticket(
             if transcript is None:
                 transcript = await _transcript_in(session, conversation_id)
             async with _client(http) as hubspot:
-                contact_id = await _contact_id(hubspot, email) if email else None
+                contact_id = await _contact_id(hubspot, caller.email) if caller.email else None
+                if caller.email and not contact_id:
+                    reply_to = caller.email
                 ticket_id = await _post_ticket(
                     hubspot,
                     conversation,
                     summary,
                     transcript,
                     contact_id,
-                    reply_to=None if contact_id else email,
+                    reply_to=reply_to,
                     context_note=context_note,
                 )
             if caller.is_customer:  # candidates' words are never stored

@@ -127,9 +127,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 export const isBusy = (state: ChatState): boolean =>
   state.messages.some((m) => m.kind === "assistant" && (m.phase === "waiting" || m.phase === "reading" || m.phase === "writing"));
 
-/** Replies a rule sent straight to support: they get the handoff form, not "Did this solve it?". */
+/** Flags that open the handoff form once the reply has finished. */
 export const RULE_HANDOFF_FLAGS = new Set(["handoff:action_request", "handoff:asked_for_human"]);
-export const isRuleHandoff = (message: AssistantMessage) => message.flags.some((flag) => RULE_HANDOFF_FLAGS.has(flag));
 
 /** "Did this solve your issue?" is asked once per conversation: under the latest finished reply
  * until it is answered, then the answer stays under the reply it was given for. */
@@ -137,5 +136,5 @@ export const answerToRate = (state: ChatState): string | null => {
   const answered = state.messages.find((m) => m.kind === "assistant" && m.rating !== null);
   if (answered) return answered.id;
   const last = state.messages.at(-1);
-  return last?.kind === "assistant" && last.phase === "done" && last.text && !isRuleHandoff(last) ? last.id : null;
+  return last?.kind === "assistant" && last.phase === "done" && last.text && !last.flags.includes("handoff:asked_for_human") ? last.id : null;
 };

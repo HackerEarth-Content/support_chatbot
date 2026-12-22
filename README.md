@@ -200,7 +200,8 @@ daily purge and by erasure. Without a bucket they go to `SCREENSHOT_LOCAL_DIR` (
 **Handoff to support.** `POST /v1/conversations/{id}/handoff/draft` returns
 `{"summary", "email_required"}`; `POST /v1/conversations/{id}/handoff {"summary",
 "contact_email"?}` creates a HubSpot ticket with the redacted transcript (201 `{"ticket_id"}`;
-again returns the same ticket, 200). `contact_email` is needed when the token carries no email.
+again returns the same ticket, 200). `contact_email` is needed when the token carries no email; a typed address is marked unverified
+and never linked to a HubSpot contact.
 Needs `HUBSPOT_TICKETS_KEY`, a private-app key with tickets write and contacts read. Erasure
 does not delete tickets already in HubSpot. Limits are in `services/rate_limit.py`, retention
 periods in `core/config.py`.
