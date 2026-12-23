@@ -243,3 +243,27 @@ async def test_the_feed_list_marks_events_already_tracked(session_factory, http_
 
     assert event["challenge_id"] == outcome.challenge_id
     assert event["final_url"] == LP_URL
+
+
+async def test_the_daily_sync_adds_and_publishes_new_events_once(
+    session_factory, http_client, claude, site
+):
+    site.feed = {"response": [{**site.feed["response"][0], "end_utc_tz": None}]}  # no mismatch
+
+    first = await pipeline.sync_feed(session_factory, http_client, claude)
+    second = await pipeline.sync_feed(session_factory, http_client, claude)
+
+    assert first == {"added": 1, "published": 1}
+    assert second == {"added": 0, "published": 0}
+    async with session_factory() as session:
+        assert [live.title for live in await load_live_challenges(session)] == ["ContextCon"]
+
+
+async def test_the_daily_sync_leaves_a_blocked_event_as_a_draft(
+    session_factory, http_client, claude
+):
+    stats = await pipeline.sync_feed(session_factory, http_client, claude)  # feed_end_mismatch
+
+    assert stats == {"added": 1, "published": 0}
+    async with session_factory() as session:
+        assert await load_live_challenges(session) == []

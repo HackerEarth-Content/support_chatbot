@@ -120,6 +120,25 @@ async def _challenges_once() -> None:
         logger.info("challenge_schedule_complete", **stats)
 
 
+async def _challenge_sync_once() -> None:
+    """Never raises: anything missed is picked up the next day."""
+    if not settings.ANTHROPIC_API_KEY:
+        logger.warning("challenge_sync_skipped", reason="ANTHROPIC_API_KEY not set")
+        return
+    try:
+        async with (
+            AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY) as client,
+            challenge_fetching.new_http_client() as http_client,
+        ):
+            stats = await challenge_pipeline.sync_feed(
+                db_manager.session_factory, http_client, client
+            )
+    except Exception:
+        logger.exception("challenge_sync_failed")
+        return
+    logger.info("challenge_sync_complete", **stats)
+
+
 def start_scheduler() -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone="UTC")
     scheduler.add_job(
@@ -155,6 +174,14 @@ def start_scheduler() -> AsyncIOScheduler:
         _challenges_once,
         IntervalTrigger(minutes=15),
         id="challenges",
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _challenge_sync_once,
+        IntervalTrigger(hours=24),
+        id="challenge_sync",
+        next_run_time=datetime.now(UTC),  # also on startup; tracked events are skipped
         max_instances=1,
         coalesce=True,
     )

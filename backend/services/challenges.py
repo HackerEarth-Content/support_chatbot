@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from challenge_pipeline.fetching import ChallengeUrlError, normalise_url
+from challenge_pipeline.fetching import ChallengeUrlError, link_key
 from core.orm import (
     Challenge,
     ChallengeCheckResult,
@@ -106,7 +106,7 @@ def challenge_for_page(challenges: list[LiveChallenge], page_url: str | None) ->
     if not page_url:
         return None
     try:
-        normalised = normalise_url(page_url)
+        normalised = link_key(page_url)
     except ChallengeUrlError:
         return None
     return next((c.id for c in challenges if normalised in c.urls), None)

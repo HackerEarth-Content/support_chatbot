@@ -1,7 +1,8 @@
 """Fetching challenge pages and the hackerearth.com events feed.
 
-Only https://www.hackerearth.com challenge pages are fetched, and every redirect hop is checked
-against the same rule, so a submitted link can never steer the server to another host.
+The daily sync fetches only https://www.hackerearth.com, checked on every redirect hop. A link an
+admin adds by hand may also be any public https page; private and internal addresses are refused,
+and the connection goes to the address that was checked.
 Verified 2026-12-17: /challenges/hackathon/<slug>/ redirects to /lp/challenges/<slug>, which is
 server-rendered; the /challenges/ listing is rendered by JavaScript, but the events feed below
 returns the live events as JSON. The site's slash rules differ by path (/lp/... drops a trailing
@@ -11,10 +12,13 @@ the matching key (normalise_url) ignores the slash.
 
 from __future__ import annotations
 
+import asyncio
 import re
+import socket
 from dataclasses import dataclass
 from datetime import datetime
-from urllib.parse import urljoin, urlsplit
+from ipaddress import ip_address
+from urllib.parse import urljoin, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -76,6 +80,25 @@ def challenge_url(url: str) -> str:
     return normalised
 
 
+def is_hackerearth(url: str) -> bool:
+    return (urlsplit(url.strip()).hostname or "").lower() in (ALLOWED_HOST, "hackerearth.com")
+
+
+def external_url(url: str) -> str:
+    """A link on another website, as https://host/path?query. Raises ChallengeUrlError."""
+    parts = urlsplit(url.strip())
+    if parts.scheme != "https" or not parts.hostname or parts.port:
+        raise ChallengeUrlError("Links on other websites must start with https://")
+    if parts.username or parts.password:
+        raise ChallengeUrlError("Links with credentials are not allowed")
+    return urlunsplit(("https", parts.hostname, parts.path or "/", parts.query, ""))
+
+
+def link_key(url: str) -> str:
+    """The matching key for any stored link."""
+    return normalise_url(url) if is_hackerearth(url) else external_url(url).rstrip("/")
+
+
 @dataclass(frozen=True)
 class FetchedPage:
     final_url: str  # exactly where the redirects ended (fetch this next time)
@@ -112,20 +135,59 @@ def new_http_client() -> httpx.AsyncClient:
     )
 
 
-async def _get(http_client: httpx.AsyncClient, url: str) -> tuple[str, httpx.Response, bytes]:
-    """(final url, response, body), following redirects on the allowed host only."""
+async def _resolve_host(host: str) -> list[str]:
+    infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    return [info[4][0] for info in infos]
+
+
+async def _pinned(url: str) -> tuple[str, dict, dict]:
+    """(url, headers, extensions) that connect to a checked public address, so a second DNS
+    answer cannot redirect the request inside our network."""
+    parts = urlsplit(url)
     try:
-        current = fetchable_url(url)
+        addresses = [ip_address(found) for found in await _resolve_host(parts.hostname)]
+    except (OSError, ValueError):
+        raise FetchError("Could not reach the page: unknown host") from None
+    if not addresses or not all(address.is_global for address in addresses):
+        raise FetchError("That address is not a public website")
+    address = min(addresses, key=lambda found: found.version)  # IPv4 first
+    netloc = f"[{address}]" if address.version == 6 else str(address)
+    return (
+        urlunsplit(parts._replace(netloc=netloc)),
+        {"Host": parts.hostname},
+        {"sni_hostname": parts.hostname},
+    )
+
+
+async def _get(
+    http_client: httpx.AsyncClient, url: str, any_host: bool = False
+) -> tuple[str, httpx.Response, bytes]:
+    """(final url, response, body). Redirects stay on hackerearth.com unless any_host."""
+
+    def checked(link: str) -> str:
+        return external_url(link) if any_host and not is_hackerearth(link) else fetchable_url(link)
+
+    try:
+        current = checked(url)
     except ChallengeUrlError as error:
         raise FetchError(str(error)) from None
     for _ in range(_MAX_REDIRECTS + 1):
         try:
-            async with http_client.stream("GET", current) as response:
+            target, headers, extensions = current, None, None
+            if not is_hackerearth(current):
+                target, headers, extensions = await _pinned(current)
+            async with http_client.stream(
+                "GET", target, headers=headers, extensions=extensions
+            ) as response:
                 if response.is_redirect:
                     location = response.headers.get("location", "")
-                    if not location.startswith("http") and not _REDIRECT_PATH.match(location):
+                    if (
+                        is_hackerearth(current)
+                        and not location.startswith("http")
+                        and not _REDIRECT_PATH.match(location)
+                    ):
                         raise FetchError(f"Unexpected redirect to {location[:200]}")
-                    current = fetchable_url(urljoin(current, location))
+                    current = checked(urljoin(current, location))
                     continue
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
@@ -134,14 +196,16 @@ async def _get(http_client: httpx.AsyncClient, url: str) -> tuple[str, httpx.Res
                         raise FetchError("Page is larger than 5 MB")
                 return current, response, bytes(body)
         except ChallengeUrlError:
-            raise FetchError("Redirected away from www.hackerearth.com") from None
+            raise FetchError("Its page is on another website: add it by hand") from None
         except httpx.HTTPError as error:
             raise FetchError(f"Could not reach the page: {type(error).__name__}") from None
     raise FetchError("Too many redirects")
 
 
-async def fetch_page(http_client: httpx.AsyncClient, url: str) -> FetchedPage:
-    final_url, response, body = await _get(http_client, url)
+async def fetch_page(
+    http_client: httpx.AsyncClient, url: str, any_host: bool = False
+) -> FetchedPage:
+    final_url, response, body = await _get(http_client, url, any_host)
     if response.status_code != httpx.codes.OK:
         raise FetchError(f"The page answered HTTP {response.status_code}", response.status_code)
     if "html" not in response.headers.get("content-type", ""):

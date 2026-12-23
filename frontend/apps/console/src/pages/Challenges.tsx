@@ -6,7 +6,7 @@ import { useResource } from "../hooks";
 import { useLiveKey } from "../live";
 
 type Tab = "live" | "review" | "draft" | "paused" | "archived";
-type Message = { text: string; error: boolean } | null;
+type Message = { text: string; error: boolean; href?: string } | null;
 
 const STATE_TONE: Record<ChallengeState, "success" | "warning" | "neutral"> = {
   live: "success",
@@ -33,11 +33,12 @@ function inTab(row: ChallengeRow, tab: Tab) {
 function useAction(onDone: () => void) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message>(null);
-  const run = async (work: () => Promise<string>) => {
+  const run = async (work: () => Promise<string | { text: string; href: string }>, working = "Working…") => {
     setBusy(true);
-    setMessage(null);
+    setMessage({ text: working, error: false });
     try {
-      setMessage({ text: await work(), error: false });
+      const done = await work();
+      setMessage({ error: false, ...(typeof done === "string" ? { text: done } : done) });
       onDone();
       return true;
     } catch (e) {
@@ -47,14 +48,17 @@ function useAction(onDone: () => void) {
       setBusy(false);
     }
   };
-  return { busy, message, run };
+  return { busy, message, run, dismiss: () => setMessage(null) };
 }
 
-function Note({ message }: { message: Message }) {
+function Note({ message, onDismiss }: { message: Message; onDismiss: () => void }) {
   if (!message) return null;
   return (
-    <p className={message.error ? "form-error banner-note" : "form-ok banner-note"} role={message.error ? "alert" : "status"}>
-      {message.text}
+    <p className={`${message.error ? "form-error" : "form-ok"} banner-note toast`} role={message.error ? "alert" : "status"}>
+      {message.text} {message.href && <a href={message.href}>Review it</a>}{" "}
+      <button type="button" className="btn-link" onClick={onDismiss}>
+        Dismiss
+      </button>
     </p>
   );
 }
@@ -77,13 +81,13 @@ export function Challenges({ api }: { api: AdminApi }) {
   const feed = useResource(() => api.challengeFeed(), [api, changes]);
   const [tab, setTab] = useState<Tab>("live");
   const [url, setUrl] = useState("");
-  const { busy, message, run } = useAction(() => (rows.reload(), feed.reload()));
+  const { busy, message, run, dismiss } = useAction(() => (rows.reload(), feed.reload()));
 
-  const add = (link: string) =>
+  const add = (link: string, name = "the event") =>
     run(async () => {
       const outcome = await api.addChallenge(link);
-      return `${outcome.title}: ${OUTCOME_TEXT[outcome.outcome]}`;
-    });
+      return { text: `${outcome.title}: ${OUTCOME_TEXT[outcome.outcome]}`, href: `#/challenges/${outcome.challenge_id}` };
+    }, `Adding ${name}: reading its page, this can take a minute…`);
 
   const all = rows.data ?? [];
   const tabs: { value: Tab; label: string }[] = [
@@ -103,14 +107,15 @@ export function Challenges({ api }: { api: AdminApi }) {
           <p className="eyebrow">Events</p>
           <h1>Challenges the assistant knows</h1>
           <p className="page-lead">
-            Add a hackathon or hiring challenge link. Its page is read into a timeline and facts, and nothing reaches the
-            bot until you approve it. Pages are re-checked every 6 hours, and hourly within 48 hours of a date.
+            Live and upcoming events on hackerearth.com are added once a day and go into the bot unless a check needs your
+            decision. A link you add here waits for your approval. Pages are re-checked every 6 hours, and hourly within 48
+            hours of a date.
           </p>
         </div>
       </header>
-      <Note message={message} />
+      <Note message={message} onDismiss={dismiss} />
 
-      <Panel title="Add a challenge" description="A link to one event on www.hackerearth.com. A link to an event already tracked is merged into it.">
+      <Panel title="Add a challenge" description="A link to one event, on hackerearth.com or any other public https website. A link to an event already tracked is merged into it.">
         <form
           className="inline-form"
           onSubmit={(e) => {
@@ -220,7 +225,7 @@ export function Challenges({ api }: { api: AdminApi }) {
 
       <Panel
         title="On hackerearth.com but not in the bot"
-        description="Live and upcoming events from hackerearth.com's own list that nobody has added yet."
+        description="Live and upcoming events from hackerearth.com's own list that are not tracked yet."
       >
         {feed.error != null && <ErrorNote error={feed.error} onRetry={feed.reload} />}
         {feed.loading && !feed.data && <Loading />}
@@ -238,7 +243,7 @@ export function Challenges({ api }: { api: AdminApi }) {
                 <div className="notice-meta">
                   {event.starts_at && <span>Starts {fmtDateTime(event.starts_at)}</span>}
                   {event.ends_at && <span>Ends {fmtDateTime(event.ends_at)}</span>}
-                  <button type="button" className="btn-link" disabled={busy} onClick={() => void add(event.final_url)}>
+                  <button type="button" className="btn-link" disabled={busy} onClick={() => void add(event.url, event.title)}>
                     Add
                   </button>
                 </div>
@@ -323,7 +328,7 @@ function VersionBody({ version }: { version: ChallengeVersion }) {
 export function ChallengeView({ api, id }: { api: AdminApi; id: number }) {
   const changes = useLiveKey();
   const detail = useResource(() => api.challenge(id), [api, id, changes]);
-  const { busy, message, run } = useAction(detail.reload);
+  const { busy, message, run, dismiss } = useAction(detail.reload);
   const [note, setNote] = useState("");
   const [confirm, setConfirm] = useState<"approve" | "reject" | "archive" | null>(null);
 
@@ -390,7 +395,7 @@ export function ChallengeView({ api, id }: { api: AdminApi; id: number }) {
           )}
         </div>
       </header>
-      <Note message={message} />
+      <Note message={message} onDismiss={dismiss} />
 
       {pending && (
         <Panel

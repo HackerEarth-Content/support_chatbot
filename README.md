@@ -49,15 +49,21 @@ to a list. A sync that would drop many articles is rejected.
 
 ### Events (hackathons and hiring challenges)
 
-An admin pastes a `hackerearth.com` challenge link on the console's **Challenges** page:
+Once a day (and on startup) every live or upcoming event on hackerearth.com's events list is
+added. An admin can also paste a link on the console's **Challenges** page, on hackerearth.com or
+any other public https website:
 
-1. The page is fetched (HackerEarth hosts only) and a model extracts the timeline and facts.
-   Each fact must quote the page word for word.
-2. It waits as a draft until an admin approves it. One event is stored once, whatever link is used.
+1. The page is fetched (the daily job: HackerEarth hosts only; private and internal addresses are
+   always refused) and a model extracts the timeline and facts. Each fact must quote the page
+   word for word.
+2. An event the daily job adds goes into the bot unless a check blocks it; a hand-added one waits
+   as a draft until an admin approves it. One event is stored once, whatever link is used.
 3. Pages are re-checked every 6 hours, hourly near a date. Wording changes publish
    themselves; changed dates, eligibility, prizes or team size wait for review, and the bot
    withholds them meanwhile.
-4. Events are archived 14 days after their last date.
+4. Events are archived 14 days after their last date, which takes them out of the bot. After 90
+   days archived, unpublished versions are deleted; the event, its links and its last published
+   version are kept.
 
 `/challenges/<type>/<name>/` and `/lp/challenges/<name>` links work. `/community/challenges/`
 pages render in the browser and are **not supported yet**.

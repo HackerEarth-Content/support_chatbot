@@ -145,7 +145,7 @@ async def submit(body: SubmitIn, actor: Actor, request: Request) -> dict:
     try:
         async with new_http_client() as http_client:
             outcome = await pipeline.submit_url(
-                db_manager.session_factory, http_client, client, body.url, actor
+                db_manager.session_factory, http_client, client, body.url, actor, any_host=True
             )
     except ChallengeUrlError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None

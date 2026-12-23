@@ -1309,6 +1309,14 @@ textarea:focus-visible {
   font-size: var(--size-ui);
   color: color-mix(in srgb, var(--state-success) 70%, var(--text));
 }
+.toast {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 20;
+  max-width: min(28rem, calc(100vw - 2 * var(--space-4)));
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
+}
 .banner-note {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-card-sm);

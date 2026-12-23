@@ -1,7 +1,9 @@
 """Tests for challenge link rules and fetching through the fake hackerearth.com."""
 
+import httpx
 import pytest
 
+from challenge_pipeline import fetching
 from challenge_pipeline.fetching import (
     ChallengeUrlError,
     FetchError,
@@ -57,7 +59,7 @@ async def test_a_slash_redirect_back_to_http_still_lands_on_https(http_client):
 
 
 async def test_a_redirect_to_another_host_is_never_followed(http_client, site):
-    with pytest.raises(FetchError, match=r"away from www\.hackerearth\.com"):
+    with pytest.raises(FetchError, match=r"another website"):
         await fetch_page(http_client, "https://www.hackerearth.com/lp/challenges/offsite")
     assert all("steal" not in path for path in site.requests)
 
@@ -75,3 +77,33 @@ async def test_feed_events_carry_their_key_and_time_zone(http_client):
     assert event.timezone == "Canada/Pacific"
     assert event.ends_at.isoformat() == "2027-01-17T17:30:00+00:00"
     assert await resolve_url(http_client, event.url) == LP_URL
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1"])
+async def test_a_link_to_an_internal_address_is_never_requested(monkeypatch, address):
+    async def resolve(host):
+        return [address]
+
+    def handle(request):
+        raise AssertionError("must not be requested")
+
+    monkeypatch.setattr(fetching, "_resolve_host", resolve)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(FetchError, match="not a public website"):
+            await fetch_page(client, "https://events.example.org/hack", any_host=True)
+
+
+async def test_a_hand_added_external_page_is_fetched_from_the_checked_address(monkeypatch):
+    async def resolve(host):
+        return ["93.184.216.34"]
+
+    def handle(request):
+        assert request.url.host == "93.184.216.34"
+        assert request.headers["host"] == "events.example.org"
+        return httpx.Response(200, text="<p>Hack</p>", headers={"content-type": "text/html"})
+
+    monkeypatch.setattr(fetching, "_resolve_host", resolve)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        page = await fetch_page(client, "https://events.example.org/hack", any_host=True)
+
+    assert page.final_url == "https://events.example.org/hack"

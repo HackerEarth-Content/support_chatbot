@@ -36,7 +36,8 @@ from challenge_pipeline.fetching import (
     challenge_url,
     fetch_feed,
     fetch_page,
-    normalise_url,
+    is_hackerearth,
+    link_key,
     resolve_url,
 )
 from core.orm import (
@@ -49,11 +50,13 @@ from core.orm import (
     ChallengeVersion,
 )
 from kb_pipeline.pipeline import SessionFactory
+from services import ops
 from services.alerts import send_alert
 
 logger = structlog.get_logger(__name__)
 
 AUTO_REVIEWER = "auto (no critical change)"
+SYNC_ACTOR = "auto sync"
 _CLAIM_TIMEOUT = timedelta(minutes=5)
 _NEAR_DEADLINE = timedelta(hours=48)
 _NEAR_DEADLINE_INTERVAL = timedelta(hours=1)
@@ -132,17 +135,18 @@ async def submit_url(
     client: AsyncAnthropic,
     url: str,
     actor: str,
+    any_host: bool = False,
 ) -> SubmitOutcome:
     """Track a challenge from a link, unless that link or its event is already tracked.
 
     Raises ChallengeUrlError (not a challenge link) or FetchError (page unreachable).
     """
-    submitted = challenge_url(url)
+    submitted = link_key(url) if any_host and not is_hackerearth(url) else challenge_url(url)
     async with session_factory() as session:
         if known := await _challenge_for_urls(session, {submitted}):
             return SubmitOutcome("already_tracked", known.id, known.title)
-    page = await fetch_page(http_client, url)
-    landed = normalise_url(page.final_url)
+    page = await fetch_page(http_client, url, any_host)
+    landed = link_key(page.final_url)
     feed_event = await _feed_event_for(
         http_client, await _feed_events(http_client), {submitted, landed}
     )
@@ -191,6 +195,47 @@ async def submit_url(
             await _add_aliases(session, known.id, urls, actor)
             return SubmitOutcome("alias_added", known.id, known.title)
     return SubmitOutcome("created", challenge.id, challenge.title)
+
+
+# --- Daily sync -------------------------------------------------------------------------------
+
+
+async def sync_feed(
+    session_factory: SessionFactory, http_client: httpx.AsyncClient, client: AsyncAnthropic
+) -> dict:
+    """Add every live or upcoming event on hackerearth.com that is not tracked yet, and publish
+    it unless a check blocks it (then it waits for an admin as a draft)."""
+    stats = {"added": 0, "published": 0}
+    for event in await _feed_events(http_client):
+        try:
+            outcome = await submit_url(session_factory, http_client, client, event.url, SYNC_ACTOR)
+        except FetchError as error:  # expected for off-site events: no traceback
+            logger.warning("challenge_sync_skipped", url=event.url, reason=str(error))
+            continue
+        except Exception:  # one bad event must not stop the rest
+            logger.warning("challenge_sync_skipped", url=event.url, exc_info=True)
+            continue
+        if outcome.outcome != "created":
+            continue
+        stats["added"] += 1
+        async with session_factory() as session, session.begin():
+            version = await session.scalar(
+                select(ChallengeVersion).where(
+                    ChallengeVersion.challenge_id == outcome.challenge_id
+                )
+            )
+            if not any(issue["blocking"] for issue in version.validation["issues"]):
+                await approve(session, outcome.challenge_id, version.id, SYNC_ACTOR, None)
+                stats["published"] += 1
+            ops.record_action(
+                session,
+                SYNC_ACTOR,
+                "challenge_created",
+                str(outcome.challenge_id),
+                {"url": event.url},
+            )
+    forget_feed_cache()
+    return stats
 
 
 # --- Refresh ----------------------------------------------------------------------------------
@@ -309,13 +354,17 @@ async def _refresh_claimed(
     challenge: Challenge,
 ) -> dict:
     try:
-        page = await fetch_page(http_client, challenge.canonical_url)
+        page = await fetch_page(
+            http_client,
+            challenge.canonical_url,
+            any_host=not is_hackerearth(challenge.canonical_url),
+        )
     except FetchError as error:
         return await _record_failure(session_factory, challenge, error)
     page_hash = content_hash(page.page_text)
     async with session_factory() as session, session.begin():
         if page.final_url != challenge.canonical_url:  # the page moved: remember the new link
-            await _add_aliases(session, challenge.id, {normalise_url(page.final_url)}, "refresh")
+            await _add_aliases(session, challenge.id, {link_key(page.final_url)}, "refresh")
         latest = await session.scalar(
             select(ChallengeVersion)
             .where(ChallengeVersion.challenge_id == challenge.id)
