@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckIcon, CloseIcon } from "@support/brand/icons";
 import { ApiError } from "@support/brand/http";
+import { waitCopy } from "../errors";
 
 export type HandoffRequest = { contact_email: string; test_reference: string; details: string };
 
@@ -41,7 +42,7 @@ export function HandoffPanel({ open, confirm, onClose, needsDetails }: Props) {
       ]);
       setStep({ kind: "sent" });
     } catch (error) {
-      const wait = error instanceof ApiError && error.retryAfterSeconds ? ` in ${error.retryAfterSeconds} seconds` : "";
+      const wait = error instanceof ApiError && error.retryAfterSeconds ? ` in ${waitCopy(error.retryAfterSeconds)}` : "";
       setStep({ kind: "editing", error: `Couldn't reach the support team. Try again${wait}.` });
     }
   };

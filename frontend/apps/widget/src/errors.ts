@@ -1,6 +1,13 @@
 import { ApiError, isNetworkError } from "@support/brand/http";
 import { ScreenshotError } from "./screenshot";
 
+/** "45 seconds", "3 minutes" or "7 hours", rounded up so nobody retries too early. */
+export function waitCopy(seconds: number): string {
+  const [size, unit] = seconds < 60 ? [1, "second"] : seconds < 3600 ? [60, "minute"] : [3600, "hour"];
+  const count = Math.ceil(seconds / size);
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
 /** What went wrong and what to do, in the widget's voice. */
 export function errorCopy(error: unknown): string {
   if (error instanceof ScreenshotError) return error.message;
@@ -32,9 +39,9 @@ export function errorCopy(error: unknown): string {
       if (error.message.includes("Image limit")) return "This chat takes no more images. Send your question without one.";
       return error.message.includes("turn limit")
         ? "This conversation has reached its message limit. Start a new one to keep going."
-        : `You're sending messages quickly. Try again in ${error.retryAfterSeconds ?? 30} seconds.`;
+        : `You've reached the limit for now. Try again in ${waitCopy(error.retryAfterSeconds ?? 30)}.`;
     case 503:
-      return `The assistant is busy right now. Try again in ${error.retryAfterSeconds ?? 10} seconds.`;
+      return `The assistant is busy right now. Try again in ${waitCopy(error.retryAfterSeconds ?? 10)}.`;
     default:
       return "Something went wrong on our side. Send your message again.";
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@support/brand/http";
 import { answerToRate, chatReducer, initialChat, isBusy, type ChatState } from "./chatState";
-import { errorCopy } from "./errors";
+import { errorCopy, waitCopy } from "./errors";
 import { renderMarkdown } from "./markdown";
 import { scaledSize } from "./screenshot";
 import { sessionTokens } from "./session";
@@ -86,6 +86,10 @@ describe("chatReducer", () => {
 });
 
 describe("errorCopy", () => {
+  it("says a wait in seconds, minutes or hours", () => {
+    expect([45, 61, 21657].map(waitCopy)).toEqual(["45 seconds", "2 minutes", "7 hours"]);
+  });
+
   it("says what to do for each refusal", () => {
     expect(errorCopy(new ApiError(429, "Too many requests", 12))).toContain("12 seconds");
     expect(errorCopy(new ApiError(429, "Conversation turn limit reached"))).toContain("Start a new one");
