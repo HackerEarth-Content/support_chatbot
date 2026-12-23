@@ -25,6 +25,7 @@ from services import handoff, input_guard, service_mode
 from services.agent import answer_messages
 from services.chat import DEGRADED_INTRO, OFF_REPLY, create_conversation, run_turn
 from services.kb_view import build_view
+from services.screenshots import Screenshot
 from tests.services.test_agent import _ROWS, _FakeClient, _message, _tool_use
 
 _CALLER = Caller(user_hash="a" * 64)
@@ -47,7 +48,7 @@ def _fresh_service_mode():
     service_mode.forget_cached_state()
 
 
-def _guard_or_grounding_json(request, category, high_risk, grounded):
+def _guard_or_grounding_json(request, category, high_risk, grounded, unrelated_image=False):
     if "contradicted" in json.dumps(request["output_config"]):
         status = "supported" if grounded else "unsupported"
         return json.dumps({"claims": [{"claim": "Refunds take 3 days", "status": status}]})
@@ -57,6 +58,7 @@ def _guard_or_grounding_json(request, category, high_risk, grounded):
             "pii_shared": False,
             "high_risk_topic": high_risk,
             "topic": "invites",
+            "image_unrelated": unrelated_image,
         }
     )
 
@@ -64,7 +66,9 @@ def _guard_or_grounding_json(request, category, high_risk, grounded):
 class _GuardedClient(_FakeClient):
     """The agent script plus a guard that returns `category`, or raises when it is None."""
 
-    def __init__(self, script, category="ok", high_risk=False, grounded=True):
+    def __init__(
+        self, script, category="ok", high_risk=False, grounded=True, unrelated_image=False
+    ):
         super().__init__(script)
         self.guard_requests = []
 
@@ -81,7 +85,9 @@ class _GuardedClient(_FakeClient):
                 content=[
                     SimpleNamespace(
                         type="text",
-                        text=_guard_or_grounding_json(request, category, high_risk, grounded),
+                        text=_guard_or_grounding_json(
+                            request, category, high_risk, grounded, unrelated_image
+                        ),
                     )
                 ],
             )
@@ -349,6 +355,18 @@ async def test_not_covered_is_recorded_from_the_lookup_step(session_factory):
 
     turn = await _latest_turn(session_factory, conversation)
     assert turn.outcome == "not_covered" and "not_covered" in turn.flags
+
+
+async def test_an_unrelated_image_is_refused_and_counted(session_factory, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_IMAGES_PER_CONVERSATION", 1)
+    client = _GuardedClient([(["An answer about the image."], _message([]))], unrelated_image=True)
+    shot = Screenshot(b"png", 1, 1)
+
+    events, *_ = await _turn(session_factory, client, "what is this", screenshot=shot)
+
+    text = "".join(d["delta"] for n, d in events if n == "text")
+    assert text == input_guard.UNRELATED_IMAGE.reply
+    assert {"unrelated_image", "blocked", "images_full:1"} <= set(events[-1][1]["flags"])
 
 
 async def test_a_clarifying_question_is_not_a_gap(session_factory):

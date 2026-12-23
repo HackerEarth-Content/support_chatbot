@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { AdminApi, ArticleSuggestion, Issue, SupportRepeat } from "../api";
-import { ErrorNote, Loading, Tag } from "../components/ui";
+import type { AdminApi, ArticleSuggestion, Issue } from "../api";
+import { ErrorNote, Loading } from "../components/ui";
 import { ISSUE_COPY, fmtAgo, fmtCount, topicLabel } from "../format";
 import { useResource } from "../hooks";
 import { useLiveKey } from "../live";
@@ -14,95 +14,47 @@ export function Issues({ api, focus }: { api: AdminApi; focus?: number }) {
   const support = useResource(api.raisedToSupport, [api, refresh]);
   const error = issues.error ?? support.error;
 
-  const urgent = issues.data?.filter((i) => i.conversation_id !== null) ?? [];
-  const repeated = issues.data?.filter((i) => i.conversation_id === null) ?? [];
-  const rows = (list: Issue[]) =>
-    list.map((issue) => <IssueRow key={issue.id} issue={issue} api={api} focused={issue.id === focus} onClosed={issues.reload} />);
+  // Risky single conversations first; the API's order is kept within each half.
+  const ordered = [...(issues.data ?? [])].sort((a, b) => Number(a.conversation_id === null) - Number(b.conversation_id === null));
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
           <h1>Issues</h1>
-          <p className="page-lead">
-            Every reply is checked automatically. An issue opens, and alerts once, when one conversation is risky or when
-            many candidates get no answer to the same thing.
-          </p>
+          <p className="page-lead">Risky conversations, and questions many candidates get no answer to. Each alerts once.</p>
         </div>
+        <a className="chip" href="#/review/replies">
+          All flagged replies
+        </a>
       </header>
       {error != null && <ErrorNote error={error} onRetry={() => (issues.reload(), support.reload())} />}
       {issues.data == null || support.data == null ? (
         error == null && <Loading />
-      ) : issues.data.length === 0 && support.data.length === 0 ? (
-        <div className="empty-state">
-          <h2>Nothing needs you</h2>
-          <p>A single weak reply doesn't open an issue.</p>
-        </div>
       ) : (
         <>
-          <Group title="Urgent" tone="error" count={urgent.length} empty="No risky conversations.">
-            {rows(urgent)}
-          </Group>
-          <Group title="Unanswered and repeated" tone="warning" count={repeated.length} empty="No repeated gaps.">
-            {rows(repeated)}
-          </Group>
-          <Group
-            title="Raised to support repeatedly"
-            tone="info"
-            count={support.data.length}
-            empty="No topic has been raised many times this week."
-          >
-            {support.data.map((group) => (
-              <SupportRow key={group.topic ?? "unknown"} group={group} />
-            ))}
-          </Group>
+          {ordered.length === 0 ? (
+            <div className="empty-state">
+              <h2>Nothing needs you</h2>
+              <p>A single weak reply doesn't open an issue.</p>
+            </div>
+          ) : (
+            <ul className="queue">
+              {ordered.map((issue) => (
+                <IssueRow key={issue.id} issue={issue} api={api} focused={issue.id === focus} onClosed={issues.reload} />
+              ))}
+            </ul>
+          )}
+          {support.data.length > 0 && (
+            <p className="support-line">
+              Sent to support repeatedly this week:{" "}
+              {support.data.map((g) => `${g.topic ? topicLabel(g.topic) : "Topic not known"} (${fmtCount(g.tickets)})`).join(", ")}.{" "}
+              <a href="#/handoffs">See handoffs</a>
+            </p>
+          )}
         </>
       )}
     </div>
-  );
-}
-
-function Group({
-  title,
-  tone,
-  count,
-  empty,
-  children,
-}: {
-  title: string;
-  tone: "error" | "warning" | "info";
-  count: number;
-  empty: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="issue-group" data-tone={tone}>
-      <h2>
-        {title} <span className="segmented-count">{count}</span>
-      </h2>
-      {count === 0 ? <p className="empty-note">{empty}</p> : <ul className="queue">{children}</ul>}
-    </section>
-  );
-}
-
-function SupportRow({ group }: { group: SupportRepeat }) {
-  return (
-    <li className="issue">
-      <div className="queue-main">
-        <h3 className="issue-title">{group.topic ? topicLabel(group.topic) : "Topic not known"}</h3>
-        <p className="queue-hint">
-          {fmtCount(group.tickets)} conversations sent to support in 7 days, the last {fmtAgo(group.last_at)}.
-        </p>
-        <div className="issue-links">
-          {group.examples.map((id, i) => (
-            <a key={id} className="chip" href={`#/conversations/${id}`}>
-              Example {i + 1}
-            </a>
-          ))}
-          <a className="chip" href="#/handoffs">Handoffs</a>
-        </div>
-      </div>
-    </li>
   );
 }
 
@@ -118,6 +70,10 @@ function IssueRow({ issue, api, focused, onClosed }: { issue: Issue; api: AdminA
   const [suggestion, setSuggestion] = useState<ArticleSuggestion | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [expanded, setExpanded] = useState(focused);
+  useEffect(() => {
+    if (focused) setExpanded(true);
+  }, [focused]);
   const copy = ISSUE_COPY[issue.reason];
   const risky = issue.conversation_id !== null;
 
@@ -151,41 +107,56 @@ function IssueRow({ issue, api, focused, onClosed }: { issue: Issue; api: AdminA
     setCopied(true);
   };
 
+  // The one thing most likely wanted next.
+  const main = risky
+    ? { label: "Open chat", href: `#/conversations/${issue.conversation_id}` }
+    : issue.reason === "surge"
+      ? { label: "Pin a notice", href: "#/notices" }
+      : { label: "See replies", href: `#/review/replies?${new URLSearchParams({ reason: issue.reason, ...(issue.topic && { topic: issue.topic }) })}` };
+
   return (
-    <li className="issue" ref={row} tabIndex={-1} data-focused={focused}>
-      <div className="queue-main">
-        {issue.topic && (
-          <div className="queue-tags">
-            <Tag>{topicLabel(issue.topic)}</Tag>
-          </div>
-        )}
-        <h3 className="issue-title">{copy.title}</h3>
-        <p className="issue-advice">{copy.advice}</p>
-        <p className="queue-hint">
-          {!risky && `${fmtCount(issue.users)} users, ${fmtCount(issue.replies)} replies within 24 hours. `}
-          Opened {fmtAgo(issue.opened_at)}, last seen {fmtAgo(issue.last_seen_at)}.
-        </p>
-        <div className="issue-links">
-          {issue.examples.map((id, i) => (
-            <a key={id} className="chip" href={`#/conversations/${id}`}>
-              {risky ? "Open the conversation" : `Example ${i + 1}`}
-            </a>
-          ))}
-          {!risky && issue.reason !== "surge" && (
-            <a className="chip" href={`#/review/replies?${new URLSearchParams({ reason: issue.reason, ...(issue.topic && { topic: issue.topic }) })}`}>
-              All these replies
-            </a>
-          )}
-          {!risky && <a className="chip" href="#/notices">Pin a notice</a>}
-          {!risky && ARTICLE_HELPS.has(issue.reason) && (
-            <button type="button" className="chip" disabled={drafting} onClick={() => void suggest()}>
-              Suggest help-centre article
+    <li className="issue" ref={row} tabIndex={-1} data-focused={focused} data-risky={risky}>
+      <div className="issue-row">
+        <button type="button" className="issue-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <span className="issue-title">{copy.title}</span>
+          <span className="queue-hint">
+            {issue.topic && `${topicLabel(issue.topic)} · `}
+            {risky ? fmtAgo(issue.last_seen_at) : `${fmtCount(issue.users)} users`}
+          </span>
+        </button>
+        <a className="chip" href={main.href}>
+          {main.label}
+          <span className="visually-hidden">: {copy.title}</span>
+        </a>
+      </div>
+      {expanded && (
+        <div className="issue-more">
+          <p className="issue-advice">{copy.advice}</p>
+          <p className="queue-hint">
+            {!risky && `${fmtCount(issue.users)} users, ${fmtCount(issue.replies)} replies within 24 hours. `}
+            Opened {fmtAgo(issue.opened_at)}, last seen {fmtAgo(issue.last_seen_at)}.
+          </p>
+          <div className="issue-links">
+            {!risky &&
+              issue.examples.map((id, i) => (
+                <a key={id} className="chip" href={`#/conversations/${id}`}>
+                  Example {i + 1}
+                </a>
+              ))}
+            {!risky && issue.reason !== "surge" && (
+              <a className="chip" href="#/notices">
+                Pin a notice
+              </a>
+            )}
+            {!risky && ARTICLE_HELPS.has(issue.reason) && (
+              <button type="button" className="chip" disabled={drafting} onClick={() => void suggest()}>
+                Suggest help-centre article
+              </button>
+            )}
+            <button type="button" className="chip chip-done" disabled={busy} onClick={() => void close()}>
+              Mark handled<span className="visually-hidden">: {copy.title}</span>
             </button>
-          )}
-          <button type="button" className="chip chip-done" disabled={busy} onClick={() => void close()}>
-            Mark handled<span className="visually-hidden">: {copy.title}</span>
-          </button>
-        </div>
+          </div>
         {drafting && <Loading label="Drafting an outline" />}
         {suggestion && (
           <div className="suggestion" role="status">
@@ -202,7 +173,8 @@ function IssueRow({ issue, api, focused, onClosed }: { issue: Issue; api: AdminA
           </div>
         )}
         {error != null && <ErrorNote error={error} />}
-      </div>
+        </div>
+      )}
     </li>
   );
 }

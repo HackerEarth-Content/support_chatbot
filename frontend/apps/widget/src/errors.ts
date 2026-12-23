@@ -29,6 +29,7 @@ export function errorCopy(error: unknown): string {
         ? `That screenshot couldn't be used: ${error.message}`
         : "That message couldn't be sent. Shorten it and try again.";
     case 429:
+      if (error.message.includes("Image limit")) return "This chat takes no more images. Send your question without one.";
       return error.message.includes("turn limit")
         ? "This conversation has reached its message limit. Start a new one to keep going."
         : `You're sending messages quickly. Try again in ${error.retryAfterSeconds ?? 30} seconds.`;

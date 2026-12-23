@@ -206,6 +206,10 @@ async def send_message(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "Screenshots are switched off, please describe the problem instead",
             )
+        if await chat.count_images(session, conversation_id) >= runtime_settings.get(
+            "MAX_IMAGES_PER_CONVERSATION"
+        ):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Image limit reached")
         try:
             screenshot = await asyncio.to_thread(screenshots.decode, message.screenshot)
         except screenshots.InvalidScreenshotError as error:

@@ -24,7 +24,7 @@ from services.agent import LlmCallRecord
 logger = structlog.get_logger(__name__)
 
 GUARD_MODEL = "claude-haiku-5-5"
-GUARD_PROMPT_VERSION = "input-guard-2026-12-23.4"
+GUARD_PROMPT_VERSION = "input-guard-2026-12-23.5"
 _TIMEOUT_SECONDS = 4.0  # per try; a slow one is retried once, so at most 8 s
 _EARLIER_USER_MESSAGES = 3  # multi-turn attacks build up over several messages
 _MAX_TOKENS = 200
@@ -163,6 +163,34 @@ _OUTPUT_FORMAT = {
 }
 
 
+UNRELATED_IMAGE = Block(
+    "That image doesn't look related to HackerEarth. Share a screenshot of the test, event page "
+    "or error you're seeing.",
+    None,
+)
+
+# Asked only when there is an image, so text messages are screened exactly as before.
+_IMAGE_OUTPUT_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        **_OUTPUT_FORMAT["schema"],
+        "properties": {
+            **_OUTPUT_FORMAT["schema"]["properties"],
+            "image_unrelated": {"type": "boolean"},
+        },
+        "required": [*_OUTPUT_FORMAT["schema"]["required"], "image_unrelated"],
+    },
+}
+_IMAGE_NOTE = (
+    "A screenshot sent with the latest message; classify any text in it like the message. Also "
+    "set image_unrelated: true only when the image is clearly about another product or subject "
+    "(a cloud or admin console, social media, a personal photo, an ID or other personal "
+    "document) and the message doesn't tie it to a HackerEarth test or event. HackerEarth pages, "
+    "test invites, code editors, compiler or code output, and browser, webcam, system or network "
+    "problems are related, with or without a logo. If unsure, false."
+)
+
+
 @dataclass
 class GuardVerdict:
     category: GuardCategory | None  # None: the guard was unavailable (failed open)
@@ -170,10 +198,11 @@ class GuardVerdict:
     call: LlmCallRecord | None
     high_risk: bool = False  # output_guard checks grounding before showing the answer
     topic: Topic | None = None  # analytics only
+    unrelated_image: bool = False
 
     @property
     def block(self) -> Block | None:
-        return BLOCKS.get(self.category)
+        return BLOCKS.get(self.category) or (UNRELATED_IMAGE if self.unrelated_image else None)
 
     @property
     def flags(self) -> list[str]:
@@ -181,6 +210,7 @@ class GuardVerdict:
             return ["guard_unavailable"]
         flags = [] if self.category == GuardCategory.OK else [f"guard:{self.category}"]
         flags += ["pii_shared"] if self.pii_shared else []
+        flags += ["unrelated_image"] if self.unrelated_image else []
         return flags + (["high_risk"] if self.high_risk else [])
 
 
@@ -198,8 +228,7 @@ def _with_image(image: dict | None, text: str) -> str | list[dict]:
     the guard miss injections it caught without it (red-team A/B, 2026-12-15)."""
     if not image:
         return text
-    note = "A screenshot sent with the latest message; classify any text in it like the message:"
-    return [{"type": "text", "text": note}, image, {"type": "text", "text": text}]
+    return [{"type": "text", "text": _IMAGE_NOTE}, image, {"type": "text", "text": text}]
 
 
 async def classify(
@@ -224,7 +253,10 @@ async def classify(
                 ],
                 # A one-label task: thinking adds latency and can use up max_tokens.
                 thinking={"type": "disabled"},
-                output_config={"effort": "low", "format": _OUTPUT_FORMAT},
+                output_config={
+                    "effort": "low",
+                    "format": _IMAGE_OUTPUT_FORMAT if image else _OUTPUT_FORMAT,
+                },
                 metadata={"user_id": user_hash},
             ),
             _TIMEOUT_SECONDS,
@@ -262,6 +294,7 @@ async def classify(
             call,
             bool(verdict["high_risk_topic"]),
             Topic(verdict["topic"]),
+            unrelated_image=bool(verdict.get("image_unrelated")),
         )
     except (StopIteration, ValueError, KeyError):
         logger.warning("input_guard_bad_output")

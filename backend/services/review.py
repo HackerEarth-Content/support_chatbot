@@ -22,7 +22,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.orm import Conversation, Feedback, Message, ReviewVerdict, Turn, TurnReview
 
-REASONS = ("thumbs_down", "withheld", "ungrounded", "not_covered", "uncited", "failed", "blocked")
+REASONS = (
+    "thumbs_down",
+    "withheld",
+    "ungrounded",
+    "not_covered",
+    "uncited",
+    "failed",
+    "blocked",
+    "unrelated_image",
+)
 ReviewState = Literal["open", "reviewed", "all"]
 
 # One reply's reasons to be looked at; shared by the queue, its counts and services/issues.py.
@@ -35,7 +44,9 @@ REASONS_SQL = """array_remove(ARRAY[
     CASE WHEN turns.outcome = 'answered_uncited'
          AND turns.topic IS DISTINCT FROM 'greeting_meta' THEN 'uncited' END,
     CASE WHEN turns.outcome IN ('degraded', 'error') THEN 'failed' END,
-    CASE WHEN turns.outcome IN ('blocked', 'refused') THEN 'blocked' END
+    CASE WHEN turns.outcome IN ('blocked', 'refused')
+         AND NOT 'unrelated_image' = ANY (turns.flags) THEN 'blocked' END,
+    CASE WHEN 'unrelated_image' = ANY (turns.flags) THEN 'unrelated_image' END
 ], NULL)"""
 
 _QUEUE_SQL = f"""

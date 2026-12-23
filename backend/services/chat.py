@@ -116,14 +116,29 @@ async def count_user_turns(session: AsyncSession, conversation_id: UUID) -> int:
     )
 
 
+async def count_images(session: AsyncSession, conversation_id: UUID) -> int:
+    """Replies that had a screenshot, refused ones included."""
+    return await session.scalar(
+        select(func.count())
+        .select_from(Turn)
+        .where(Turn.conversation_id == conversation_id, Turn.flags.contains(["screenshot"]))
+    )
+
+
 async def _with_limit(
     session_factory: async_sessionmaker[AsyncSession], conversation_id: UUID, flags: list[str]
 ) -> list[str]:
     """Told with the last reply that fits, so no message is typed only to be refused."""
     async with session_factory() as session:
         turns = await count_user_turns(session, conversation_id)
-    full = turns >= runtime_settings.get("MAX_USER_TURNS_PER_CONVERSATION")
-    return [*flags, "limit_reached"] if full else flags
+        # This reply's own flags are not on its turn yet.
+        images = await count_images(session, conversation_id) if "screenshot" in flags else 0
+    if turns >= runtime_settings.get("MAX_USER_TURNS_PER_CONVERSATION"):
+        flags = [*flags, "limit_reached"]
+    limit = runtime_settings.get("MAX_IMAGES_PER_CONVERSATION")
+    if "screenshot" in flags and images + 1 >= limit:
+        flags = [*flags, f"images_full:{limit}"]
+    return flags
 
 
 async def start_turn(

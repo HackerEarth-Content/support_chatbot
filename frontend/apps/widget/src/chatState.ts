@@ -135,8 +135,8 @@ export const isBusy = (state: ChatState): boolean =>
  * itself: the candidate reads the reply first. */
 export const TICKET_FLAGS = new Set(["handoff:action_request", "handoff:asked_for_human"]);
 
-/** The reply to someone in distress stands alone: no rating question or ticket link under it. */
-export const SAFETY_FLAG = "guard:self_harm";
+/** Replies that stand alone (someone in distress, a refused image): no rating or ticket link. */
+export const NO_ACTIONS = new Set(["guard:self_harm", "unrelated_image"]);
 
 /** "Did this solve your issue?" is asked once per conversation: under the latest finished reply
  * until it is answered, then the answer stays under the reply it was given for. */
@@ -144,5 +144,5 @@ export const answerToRate = (state: ChatState): string | null => {
   const answered = state.messages.find((m) => m.kind === "assistant" && m.rating !== null);
   if (answered) return answered.id;
   const last = state.messages.at(-1);
-  return last?.kind === "assistant" && last.phase === "done" && last.text && !last.flags.includes("handoff:asked_for_human") && !last.flags.includes(SAFETY_FLAG) && !last.flags.includes("question") ? last.id : null;
+  return last?.kind === "assistant" && last.phase === "done" && last.text && !last.flags.includes("handoff:asked_for_human") && !last.flags.some((flag) => NO_ACTIONS.has(flag)) && !last.flags.includes("question") ? last.id : null;
 };

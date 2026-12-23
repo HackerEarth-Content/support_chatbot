@@ -65,7 +65,7 @@ export type Insights = {
 
 export type Review = { verdict: Verdict; note: string | null; reviewer_email: string; reviewed_at: string };
 export type Verdict = "ok" | "wrong_answer" | "kb_gap" | "guard_issue" | "other";
-export type Reason = "thumbs_down" | "withheld" | "ungrounded" | "not_covered" | "uncited" | "failed" | "blocked";
+export type Reason = "thumbs_down" | "withheld" | "ungrounded" | "not_covered" | "uncited" | "failed" | "blocked" | "unrelated_image";
 
 export type QueueItem = {
   turn_id: string;
@@ -94,7 +94,7 @@ export type Issue = {
   last_seen_at: string;
   examples: string[];
 };
-export type IssueReason = Reason | "self_harm" | "canary_leak" | "high_stakes" | "surge";
+export type IssueReason = Exclude<Reason, "unrelated_image"> | "self_harm" | "canary_leak" | "high_stakes" | "surge";
 
 /** What candidates ask, in themes named by the model; the numbers are counted by the API. */
 export type QuestionAnalysis = {

@@ -13,7 +13,7 @@ import {
 } from "@support/brand/icons";
 import { ChatApi } from "./api";
 import type { createBridge } from "./bridge";
-import { SAFETY_FLAG, TICKET_FLAGS, answerToRate, chatReducer, initialChat, isBusy, type AssistantMessage, type ChatMessage } from "./chatState";
+import { NO_ACTIONS, TICKET_FLAGS, answerToRate, chatReducer, initialChat, isBusy, type AssistantMessage, type ChatMessage } from "./chatState";
 import { Composer } from "./components/Composer";
 import { HandoffPanel, type HandoffRequest } from "./components/HandoffPanel";
 import { Feedback, Reply, UserBubble } from "./components/Messages";
@@ -28,6 +28,7 @@ type Props = { bridge: Bridge; apiBase: string; supportUrl: string | null; openA
 
 const STORED_CONVERSATION = "hes:conversation"; // reopened after a reload
 const FULL_CONVERSATION = "hes:full"; // the one that reached its message limit
+const IMAGES_FULL = "hes:images"; // "<conversation>:<limit>" once no more images are taken
 const TOPICS = [
   { icon: LaptopIcon, title: "Taking a test", about: "Link, browser, webcam", ask: "My test link isn't working. What should I do?" },
   { icon: TrophyIcon, title: "Hackathons", about: "Dates, teams, prizes", ask: "Which hackathons are running now?" },
@@ -43,6 +44,11 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
   const [ticketId, setTicketId] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const [full, setFull] = useState(false);
+  const [imageLimit, setImageLimit] = useState<number | null>(null);
+  const markImagesFull = useCallback((id: string, limit: number) => {
+    sessionStorage.setItem(IMAGES_FULL, `${id}:${limit}`);
+    setImageLimit(limit);
+  }, []);
   const markFull = useCallback((id: string) => {
     sessionStorage.setItem(FULL_CONVERSATION, id);
     setFull(true);
@@ -76,9 +82,11 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
         dispatch({ type: "conversation_started", conversationId: stored });
         dispatch({ type: "transcript", conversationId: stored, messages });
         if (sessionStorage.getItem(FULL_CONVERSATION) === stored) markFull(stored);
+        const [imagesFor, limit] = sessionStorage.getItem(IMAGES_FULL)?.split(":") ?? [];
+        if (imagesFor === stored) markImagesFull(stored, Number(limit));
       })
       .catch(() => sessionStorage.removeItem(STORED_CONVERSATION));
-  }, [api, markFull]);
+  }, [api, markFull, markImagesFull]);
 
   useEffect(() => () => aborter.current?.abort(), []);
 
@@ -137,6 +145,8 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
             onDone: (flags, eventId) => {
               dispatch({ type: "done", replyId, flags, eventId });
               if (flags.includes("limit_reached")) markFull(conversationId!);
+              const images = flags.find((flag) => flag.startsWith("images_full:"));
+              if (images) markImagesFull(conversationId!, Number(images.split(":")[1]));
             },
           },
           controller.signal,
@@ -157,7 +167,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
         setAnnouncement(errorCopy(error));
       }
     },
-    [api, ensureConversation, markFull],
+    [api, ensureConversation, markFull, markImagesFull],
   );
 
   // A question from the host page's button: sent as if typed, unless the chat can't take one now.
@@ -211,6 +221,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
     void transition(() => {
       setEnded(false);
       setFull(false);
+      setImageLimit(null);
       setTicketId(null);
       setHandoffOpen(false);
       dispatch({ type: "reset" });
@@ -247,7 +258,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
 
   // On the home screen the question box sits under the headline; in a chat, at the bottom.
   const composer = (
-    <Composer busy={busy} disabled={false} onSend={(text, shot) => void send(text, shot)} focusSignal={focusSignal} />
+    <Composer imageLimit={imageLimit} busy={busy} disabled={false} onSend={(text, shot) => void send(text, shot)} focusSignal={focusSignal} />
   );
 
   return (
@@ -323,7 +334,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
                 {message.kind === "assistant" &&
                   canHandOff &&
                   !message.rating &&
-                  !message.flags.includes(SAFETY_FLAG) &&
+                  !message.flags.some((flag) => NO_ACTIONS.has(flag)) &&
                   ((message === latest && message.phase === "done") || message.flags.includes("handoff:no_answer")) &&
                   (message === latest && message.flags.some((flag) => TICKET_FLAGS.has(flag)) ? (
                     <button type="button" className="btn-primary person-cta" onClick={() => setHandoffOpen(true)}>

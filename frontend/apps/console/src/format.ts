@@ -47,6 +47,7 @@ export const REASON_LABELS: Record<string, string> = {
   uncited: "No citation",
   failed: "Failed",
   blocked: "Blocked",
+  unrelated_image: "Unrelated image",
 };
 
 /** What each kind of issue means, and what to do about it. */

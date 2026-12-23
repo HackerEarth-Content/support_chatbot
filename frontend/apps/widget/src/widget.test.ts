@@ -74,6 +74,12 @@ describe("chatReducer", () => {
     expect(answerToRate(state)).toBe(null);
   });
 
+  it("asks for no rating under a refused image", () => {
+    let state = chatReducer(sent(), { type: "text", replyId: "r", delta: "Not related.", eventId: 1 });
+    state = chatReducer(state, { type: "done", replyId: "r", flags: ["unrelated_image", "blocked"], eventId: 2 });
+    expect(answerToRate(state)).toBe(null);
+  });
+
   it("takes back a message the server refused", () => {
     expect(chatReducer(sent(), { type: "unsent", replyId: "r" }).messages).toEqual([]);
   });

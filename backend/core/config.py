@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     # Today's (UTC) model spend at which the bot switches to search-only by itself; 0 = no cap.
     DAILY_SPEND_CAP_USD: float = Field(default=0.0, ge=0)
     MAX_USER_TURNS_PER_CONVERSATION: int = Field(default=30, gt=0)
+    MAX_IMAGES_PER_CONVERSATION: int = Field(default=5, gt=0)
     MAX_TOOL_ROUNDS_PER_TURN: int = Field(default=4, gt=0)
 
     # Scheduled jobs (core/scheduler.py). Set false on replicas that should only serve traffic.

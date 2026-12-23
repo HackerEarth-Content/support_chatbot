@@ -96,6 +96,14 @@ EDITABLE: dict[str, Spec] = {
         200,
         integer=True,
     ),
+    "MAX_IMAGES_PER_CONVERSATION": Spec(
+        "Images per chat",
+        "After this many screenshots a candidate can only type in that chat.",
+        "count",
+        1,
+        50,
+        integer=True,
+    ),
     "MAX_RUNNING_TURNS_PER_USER": Spec(
         "Replies at once per user",
         "Replies one user may have in progress at the same time.",

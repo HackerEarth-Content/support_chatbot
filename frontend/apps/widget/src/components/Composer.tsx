@@ -12,9 +12,11 @@ type Props = {
   disabled: boolean;
   onSend: (text: string, screenshot: PreparedScreenshot | null) => void;
   focusSignal: number;
+  imageLimit: number | null; // set once this chat takes no more images
 };
 
-export function Composer({ busy, disabled, onSend, focusSignal }: Props) {
+export function Composer({ busy, disabled, onSend, focusSignal, imageLimit }: Props) {
+  const imagesFull = imageLimit !== null;
   const [text, setText] = useState("");
   const [shot, setShot] = useState<PreparedScreenshot | null>(null);
   const [preparing, setPreparing] = useState(false);
@@ -33,7 +35,7 @@ export function Composer({ busy, disabled, onSend, focusSignal }: Props) {
   useEffect(() => field.current?.focus(), [focusSignal]);
 
   const attach = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || imagesFull) return;
     setProblem(null);
     setPreparing(true);
     try {
@@ -151,7 +153,7 @@ export function Composer({ busy, disabled, onSend, focusSignal }: Props) {
           className="icon-btn"
           aria-label="Attach a screenshot"
           title="Attach a screenshot (PNG, JPEG or WebP)"
-          disabled={disabled || preparing}
+          disabled={disabled || preparing || imagesFull}
           onClick={() => picker.current?.click()}
         >
           <PaperclipIcon />
@@ -165,6 +167,11 @@ export function Composer({ busy, disabled, onSend, focusSignal }: Props) {
           <SendIcon />
         </button>
       </div>
+      {imagesFull && (
+        <p className="composer-note" role="status">
+          You've shared {imageLimit} images in this chat.
+        </p>
+      )}
       {problem && (
         <p className="composer-problem" role="alert">
           {problem}

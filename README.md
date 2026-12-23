@@ -219,7 +219,9 @@ are at most 2,000 characters. Transcripts and reply events are stored redacted.
 **Screenshots.** Optional on a message: PNG, JPEG or WebP, base64, at most 5 MB (the
 send-message route alone accepts bodies up to 7 MB). Each one is re-encoded as PNG at most
 1568 px a side (metadata such as GPS dropped) and shown to the input guard and the agent with
-that message only. Screenshots are never stored.
+that message only. Screenshots are never stored. An image clearly about something
+else gets a fixed reply and is listed under "Unrelated image". A chat takes 5 images
+(`MAX_IMAGES_PER_CONVERSATION`, "Images per chat" in the console), refused ones included.
 
 **Handoff to support.** `POST /v1/conversations/{id}/handoff/form` records that the form was
 opened and returns `{"test_reference"}`; `POST /v1/conversations/{id}/handoff {"contact_email",

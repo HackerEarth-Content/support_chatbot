@@ -640,6 +640,11 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.composer-note {
+  margin: var(--space-2) 0 0;
+  font-size: var(--size-eyebrow);
+  color: var(--text-muted);
+}
 .composer-problem {
   margin: var(--space-1) 0 var(--space-2);
   font-size: var(--size-ui);
