@@ -61,6 +61,16 @@ describe("chatReducer", () => {
     expect(isBusy(state)).toBe(false);
     expect(answerToRate(state)).toBe(null);
   });
+
+  it("asks for no rating under the safety reply", () => {
+    let state = chatReducer(sent(), { type: "text", replyId: "r", delta: "Please talk to someone.", eventId: 1 });
+    state = chatReducer(state, { type: "done", replyId: "r", flags: ["guard:self_harm"], eventId: 2 });
+    expect(answerToRate(state)).toBe(null);
+  });
+
+  it("takes back a message the server refused", () => {
+    expect(chatReducer(sent(), { type: "unsent", replyId: "r" }).messages).toEqual([]);
+  });
 });
 
 describe("errorCopy", () => {

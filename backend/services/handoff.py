@@ -3,7 +3,7 @@
 0. offer: rules, not the model, send a message to support. The user asks for a person or a
    ticket (asks_for_person): HANDOFF_REPLY replaces the answer. The input guard labels it an
    action only staff can take (account_specific): the bot still answers (often with a policy,
-   such as no re-attempts after a window closes) and the handoff form opens after it. When the
+   such as no re-attempts after a window closes) and a ticket button follows it. When the
    bot cannot answer, it offers a person (no_answer).
 1. form: the user types their email and, if they like, the test and what went wrong.
 2. send: those, plus the (redacted) transcript, become a HubSpot ticket. One ticket per
@@ -75,8 +75,8 @@ HANDOFF_OFF_REPLY = (
     "Please contact HackerEarth support and the team will help you with this at the earliest."
 )
 HANDOFF_REPLY = (
-    "This needs someone from the HackerEarth support team, so I'll pass it on to them. Add your "
-    "email below and send it: the team will reply by email."
+    "This needs someone from the HackerEarth support team. Raise a support ticket below and "
+    "the team will reply by email."
 )
 NO_ANSWER_TOPICS_EXCLUDED = frozenset({Topic.GREETING_META})
 

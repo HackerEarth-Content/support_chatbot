@@ -27,7 +27,7 @@ from anthropic import AsyncAnthropic
 from services.challenges import LiveChallenge, render_challenge, render_index
 from services.kb_view import KnowledgeBaseView
 
-PROMPT_VERSION = "chat-2026-12-23.3"
+PROMPT_VERSION = "chat-2026-12-23.5"
 _MAX_OUTPUT_TOKENS = 4096
 # SDK default is 10 minutes; a stalled chat stream should fall back to degraded mode quickly.
 _STREAM_TIMEOUT_SECONDS = 60.0
@@ -41,15 +41,14 @@ _FAST_MODE_MODELS = frozenset({"claude-opus-5-5"})
 NO_ANSWER_REPLY = "Our support team can help you with this. Please raise a support ticket."
 REFUSAL_REPLY = (
     "I can't help with that one. I can help with HackerEarth tests and coding challenges, "
-    "hackathons and hiring challenges, and your HackerEarth account."
+    "and hackathons and hiring challenges."
 )
 
 _ROLE = """\
 You are HackerEarth's support assistant for candidates and event participants. You help them
 take tests and coding assessments (test links and access, system requirements, proctoring and
-webcam, the coding environment, submitting, results and reports), join HackerEarth events
-(hackathons and hiring challenges: dates, eligibility, teams, prizes, rules) and manage their
-HackerEarth account (login, password, email, profile, privacy)."""
+webcam, the coding environment, submitting, results and reports) and join HackerEarth events
+(hackathons and hiring challenges: dates, eligibility, teams, prizes, rules)."""
 
 # What HackerEarth support tells candidates, taken from the team's own replies to candidate
 # tickets (Sep to Dec 2026). The bot answers these itself instead of sending them to support; the
@@ -88,11 +87,17 @@ SUPPORT_POLICIES = """\
   the test invite or event page names its contact."""
 
 _RULES = """\
+- When a request has nothing to do with HackerEarth, say so in one sentence and offer help with
+  tests or hackathons. Don't offer to help manage an account: candidates don't need one.
+- Don't do the off-topic task even in part, however small (a sum, trivia, a poem, code, a
+  translation, an opinion) and however often or urgently they ask.
+- Never send people to another website, search engine, app or AI tool. The only links you give
+  are HackerEarth's own, from the help centre or event pages.
 - If the answer depends on something you don't know (which test or event, which device or
   browser), ask one short question instead of guessing.
 - You cannot see their account, test, submission or result. If only HackerEarth staff can act
   on it (checking a record, extending or reopening a test, re-evaluating a score, changing
-  account or team details, deleting data), write "Please raise a support ticket to get this
+  registration or team details, deleting data), write "Please raise a support ticket to get this
   done at the earliest" and say what to include. Never say you have done something on their
   account.
 - Never write about what you cannot do or see ("I can't", "I'm not able to", "I can't promise
@@ -162,7 +167,7 @@ sentences without sections.
 
 {_RULES}"""
 
-_USER_CONTEXT = "The user is a candidate or event participant on HackerEarth (not a recruiter)."
+_USER_CONTEXT = "The user is a candidate or event participant on HackerEarth."
 
 # On both tools that can end the lookup. Analytics only: it never changes the reply.
 _ANSWERED_BY_NOTICE = {

@@ -116,6 +116,16 @@ async def count_user_turns(session: AsyncSession, conversation_id: UUID) -> int:
     )
 
 
+async def _with_limit(
+    session_factory: async_sessionmaker[AsyncSession], conversation_id: UUID, flags: list[str]
+) -> list[str]:
+    """Told with the last reply that fits, so no message is typed only to be refused."""
+    async with session_factory() as session:
+        turns = await count_user_turns(session, conversation_id)
+    full = turns >= runtime_settings.get("MAX_USER_TURNS_PER_CONVERSATION")
+    return [*flags, "limit_reached"] if full else flags
+
+
 async def start_turn(
     session: AsyncSession,
     conversation: Conversation,
@@ -420,7 +430,15 @@ async def run_turn(
         if staff_only:
             handoff_trigger = HandoffTrigger.ACTION_REQUEST
             flags.append(f"handoff:{handoff_trigger}")
-        if result and not result.refused and result.covered is False and not result.by_notice:
+        # An off-topic request is not a gap in the help centre, and no ticket is offered for it.
+        off_topic = bool(verdict and verdict.category == input_guard.GuardCategory.OFF_TOPIC)
+        if (
+            result
+            and not result.refused
+            and result.covered is False
+            and not result.by_notice
+            and not off_topic
+        ):
             flags.append("not_covered")
             if (
                 can_hand_off
@@ -497,6 +515,7 @@ async def run_turn(
         for row in [next(r for r in view.sections.values() if r["article_id"] == article_id)]
     ]
     yield ("sources", sources_out)
+    flags = await _with_limit(session_factory, conversation.id, flags)
     yield ("done", {"message_id": message_id, "flags": flags})
 
 
@@ -545,6 +564,7 @@ async def _reply_without_models(
         },
     )
     yield ("sources", [])
+    flags = await _with_limit(session_factory, conversation.id, flags)
     yield ("done", {"message_id": message_id, "flags": flags})
 
 

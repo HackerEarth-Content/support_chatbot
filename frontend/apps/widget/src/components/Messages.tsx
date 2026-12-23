@@ -35,7 +35,7 @@ function ReplyStatus({ phase }: { phase: "waiting" | "reading" }) {
 
 type ReplyProps = {
   message: AssistantMessage;
-  onRetry: (message: AssistantMessage) => void;
+  onRetry?: (message: AssistantMessage) => void;
 };
 
 export const Reply = memo(function Reply({ message, onRetry }: ReplyProps) {
@@ -51,9 +51,11 @@ export const Reply = memo(function Reply({ message, onRetry }: ReplyProps) {
         <div className="reply-error" role="alert">
           <AlertIcon size={18} />
           <p>{message.error}</p>
-          <button type="button" className="btn-link" onClick={() => onRetry(message)}>
-            Send again
-          </button>
+          {onRetry && (
+            <button type="button" className="btn-link" onClick={() => onRetry(message)}>
+              Send again
+            </button>
+          )}
         </div>
       )}
       {message.phase === "done" && message.sources.length > 0 && <Sources sources={message.sources} />}
@@ -118,9 +120,7 @@ export function Feedback({ message, onRate, onHandoff, supportUrl }: FeedbackPro
         <p className="feedback-note" role="status">
           Sorry it didn't.{" "}
           {onHandoff ? (
-            <button type="button" className="btn-link inline" onClick={onHandoff}>
-              Talk to a person
-            </button>
+            "Our support team can take it from here."
           ) : supportUrl ? (
             <a href={supportUrl} target="_blank" rel="noopener noreferrer">
               Contact HackerEarth support
@@ -129,6 +129,11 @@ export function Feedback({ message, onRate, onHandoff, supportUrl }: FeedbackPro
             "Please contact HackerEarth support."
           )}
         </p>
+        {onHandoff && (
+          <button type="button" className="btn-primary person-cta" onClick={onHandoff}>
+            Talk to a person
+          </button>
+        )}
       </div>
     );
   }

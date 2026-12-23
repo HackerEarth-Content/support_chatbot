@@ -13,7 +13,7 @@ import {
 } from "@support/brand/icons";
 import { ChatApi } from "./api";
 import type { createBridge } from "./bridge";
-import { RULE_HANDOFF_FLAGS, answerToRate, chatReducer, initialChat, isBusy, type AssistantMessage, type ChatMessage } from "./chatState";
+import { SAFETY_FLAG, TICKET_FLAGS, answerToRate, chatReducer, initialChat, isBusy, type AssistantMessage, type ChatMessage } from "./chatState";
 import { Composer } from "./components/Composer";
 import { HandoffPanel, type HandoffRequest } from "./components/HandoffPanel";
 import { Feedback, Reply, UserBubble } from "./components/Messages";
@@ -27,6 +27,7 @@ type Bridge = ReturnType<typeof createBridge>;
 type Props = { bridge: Bridge; apiBase: string; supportUrl: string | null; openAtStart: boolean; askAtStart: string | null };
 
 const STORED_CONVERSATION = "hes:conversation"; // reopened after a reload
+const FULL_CONVERSATION = "hes:full"; // the one that reached its message limit
 const TOPICS = [
   { icon: LaptopIcon, title: "Taking a test", about: "Link, browser, webcam", ask: "My test link isn't working. What should I do?" },
   { icon: TrophyIcon, title: "Hackathons", about: "Dates, teams, prizes", ask: "Which hackathons are running now?" },
@@ -41,6 +42,12 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [ticketId, setTicketId] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
+  const [full, setFull] = useState(false);
+  const markFull = useCallback((id: string) => {
+    sessionStorage.setItem(FULL_CONVERSATION, id);
+    setFull(true);
+    setEnded(true);
+  }, []);
   const [announcement, setAnnouncement] = useState("");
   const [atBottom, setAtBottom] = useState(true);
   const [focusSignal, setFocusSignal] = useState(0);
@@ -68,9 +75,10 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
         );
         dispatch({ type: "conversation_started", conversationId: stored });
         dispatch({ type: "transcript", conversationId: stored, messages });
+        if (sessionStorage.getItem(FULL_CONVERSATION) === stored) markFull(stored);
       })
       .catch(() => sessionStorage.removeItem(STORED_CONVERSATION));
-  }, [api]);
+  }, [api, markFull]);
 
   useEffect(() => () => aborter.current?.abort(), []);
 
@@ -112,8 +120,9 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
       const controller = new AbortController();
       aborter.current = controller;
       let reply = "";
+      let conversationId: string | undefined;
       try {
-        const conversationId = await ensureConversation();
+        conversationId = await ensureConversation();
         await api.send(
           conversationId,
           { text, ...(shot ? { screenshot: shot.base64 } : {}) },
@@ -127,8 +136,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
             onSources: (sources, eventId) => dispatch({ type: "sources", replyId, sources, eventId }),
             onDone: (flags, eventId) => {
               dispatch({ type: "done", replyId, flags, eventId });
-              // A rule sent this message straight to support: open the form at once.
-              if (flags.some((flag) => RULE_HANDOFF_FLAGS.has(flag))) setHandoffOpen(true);
+              if (flags.includes("limit_reached")) markFull(conversationId!);
             },
           },
           controller.signal,
@@ -139,12 +147,17 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
         // 404: this tab got a new session, and the old conversation is not its own.
         if (error instanceof ApiError && error.status === 404) setEnded(true);
         if (error instanceof ApiError && error.status === 409 && error.message.includes("ended")) setEnded(true);
-        if (error instanceof ApiError && error.status === 429 && error.message.includes("turn limit")) setEnded(true);
+        // Only reached if the limit was lowered mid-chat: the notice replaces the error and its retry.
+        if (error instanceof ApiError && error.status === 429 && error.message.includes("turn limit")) {
+          dispatch({ type: "unsent", replyId });
+          markFull(conversationId!);
+          return;
+        }
         dispatch({ type: "failed", replyId, error: errorCopy(error) });
         setAnnouncement(errorCopy(error));
       }
     },
-    [api, ensureConversation],
+    [api, ensureConversation, markFull],
   );
 
   // A question from the host page's button: sent as if typed, unless the chat can't take one now.
@@ -197,6 +210,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
     sent.current.clear();
     void transition(() => {
       setEnded(false);
+      setFull(false);
       setTicketId(null);
       setHandoffOpen(false);
       dispatch({ type: "reset" });
@@ -295,15 +309,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
                 {message.kind === "user" ? (
                   <UserBubble message={message} />
                 ) : (
-                  <Reply message={message} onRetry={retry} />
-                )}
-                {message.kind === "assistant" &&
-                  canHandOff &&
-                  message.rating !== "down" && // the rating note below has its own link
-                  ((message === latest && message.phase === "done") || message.flags.includes("handoff:no_answer")) && (
-                  <button type="button" className="btn-link inline" onClick={() => setHandoffOpen(true)}>
-                    {message.flags.includes("handoff:no_answer") ? "Raise a support ticket" : "Talk to a person"}
-                  </button>
+                  <Reply message={message} onRetry={ended ? undefined : retry} />
                 )}
                 {message.kind === "assistant" && message.id === rateable && (
                   <Feedback
@@ -313,6 +319,24 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
                     supportUrl={supportUrl}
                   />
                 )}
+                {/* After the vote, set apart from the reply. A "No" shows its own button. */}
+                {message.kind === "assistant" &&
+                  canHandOff &&
+                  !message.rating &&
+                  !message.flags.includes(SAFETY_FLAG) &&
+                  ((message === latest && message.phase === "done") || message.flags.includes("handoff:no_answer")) &&
+                  (message === latest && message.flags.some((flag) => TICKET_FLAGS.has(flag)) ? (
+                    <button type="button" className="btn-primary person-cta" onClick={() => setHandoffOpen(true)}>
+                      Raise a support ticket
+                    </button>
+                  ) : (
+                    <p className="still-stuck">
+                      <span>Still stuck?</span>
+                      <button type="button" className="btn-link" onClick={() => setHandoffOpen(true)}>
+                        {message.flags.some((flag) => TICKET_FLAGS.has(flag)) ? "Raise a support ticket" : "Talk to a person"}
+                      </button>
+                    </p>
+                  ))}
               </li>
             ))}
           </ol>
@@ -334,8 +358,15 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
       <div className="widget-foot">
         {ended ? (
           <div className="ended">
-            <p>This conversation has ended.</p>
-            <button type="button" className="btn-primary" onClick={startOver}>
+            <p role="status">
+              {full ? "This conversation has reached its message limit." : "This conversation has ended."}
+            </p>
+            {/* After a "No", reaching a person is the one primary action. */}
+            <button
+              type="button"
+              className={latest?.kind === "assistant" && latest.rating === "down" ? "btn-link" : "btn-primary"}
+              onClick={startOver}
+            >
               Start a new conversation
             </button>
           </div>

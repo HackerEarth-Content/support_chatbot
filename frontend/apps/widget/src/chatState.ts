@@ -41,6 +41,7 @@ export type ChatAction =
   | { type: "sources"; replyId: string; sources: Source[]; eventId: number }
   | { type: "done"; replyId: string; flags: string[]; eventId: number }
   | { type: "failed"; replyId: string; error: string }
+  | { type: "unsent"; replyId: string }
   | { type: "rated"; replyId: string; rating: "up" | "down" }
   | { type: "transcript"; conversationId: string; messages: ChatMessage[] }
   | { type: "reset" };
@@ -113,6 +114,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       }));
     case "failed":
       return updateReply(state, action.replyId, null, () => ({ phase: "failed", error: action.error }));
+    case "unsent": {
+      // The server refused it: take back the message and its empty reply.
+      const at = state.messages.findIndex((message) => message.id === action.replyId);
+      return at < 1 ? state : { ...state, messages: state.messages.filter((_, i) => i !== at && i !== at - 1) };
+    }
     case "rated":
       return updateReply(state, action.replyId, null, () => ({ rating: action.rating }));
     case "transcript":
@@ -125,8 +131,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 export const isBusy = (state: ChatState): boolean =>
   state.messages.some((m) => m.kind === "assistant" && (m.phase === "waiting" || m.phase === "reading" || m.phase === "writing"));
 
-/** Flags that open the handoff form once the reply has finished. */
-export const RULE_HANDOFF_FLAGS = new Set(["handoff:action_request", "handoff:asked_for_human"]);
+/** Flags that put a "Raise a support ticket" button under the reply. The form never opens by
+ * itself: the candidate reads the reply first. */
+export const TICKET_FLAGS = new Set(["handoff:action_request", "handoff:asked_for_human", "handoff:no_answer"]);
+
+/** The reply to someone in distress stands alone: no rating question or ticket link under it. */
+export const SAFETY_FLAG = "guard:self_harm";
 
 /** "Did this solve your issue?" is asked once per conversation: under the latest finished reply
  * until it is answered, then the answer stays under the reply it was given for. */
@@ -134,5 +144,5 @@ export const answerToRate = (state: ChatState): string | null => {
   const answered = state.messages.find((m) => m.kind === "assistant" && m.rating !== null);
   if (answered) return answered.id;
   const last = state.messages.at(-1);
-  return last?.kind === "assistant" && last.phase === "done" && last.text && !last.flags.includes("handoff:asked_for_human") ? last.id : null;
+  return last?.kind === "assistant" && last.phase === "done" && last.text && !last.flags.includes("handoff:asked_for_human") && !last.flags.includes(SAFETY_FLAG) ? last.id : null;
 };

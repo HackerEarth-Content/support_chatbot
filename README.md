@@ -33,9 +33,10 @@ flowchart TD
    converted on the server to the candidate's time zone; the model does no date arithmetic.
 4. **Checks.** Links, personal data and prompt leaks are filtered. High-risk replies are held
    until a fact check passes; a sample of the others is checked too.
-5. **Handoff.** Asking for a person opens the form at once. A request only staff can act on
-   (extend or reopen a test, re-evaluate, change account details, refunds) is answered first,
-   then the form opens. The candidate gives an email, and if they like the test and what went
+5. **Handoff.** The form never opens by itself. Asking for a person, or a request only staff can
+   act on (extend or reopen a test, re-evaluate, change account details, refunds; answered first),
+   puts a "Raise a support ticket" button under the reply. The candidate gives an email, and if
+   they like the test and what went
    wrong; nothing is sent until they press Send. The note for support is written after that.
 6. **Feedback.** One "Did this solve your issue?" per chat; the answer closes the chat.
 

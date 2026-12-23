@@ -428,6 +428,24 @@ body {
   color: var(--accent);
 }
 
+/* Reaching a person: a quiet line until the answer fails, then a full-width button. */
+.still-stuck {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--hairline);
+  font-size: var(--size-ui);
+  color: var(--text-muted);
+}
+.person-cta {
+  width: 100%;
+  margin-top: var(--space-3);
+}
+
 /* Home screen: dark headline, the question box across its edge, topics, then a person. */
 .widget-log:has(.welcome) {
   scrollbar-gutter: auto;
@@ -548,12 +566,6 @@ body {
 .widget-foot {
   padding: var(--space-2) var(--space-4) var(--space-3);
 }
-.btn-link.inline {
-  min-height: 0;
-  padding: 0;
-  vertical-align: baseline;
-}
-
 .composer {
   border: 1px solid var(--hairline-strong);
   border-radius: var(--radius-card);

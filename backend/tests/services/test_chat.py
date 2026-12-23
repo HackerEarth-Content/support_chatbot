@@ -263,6 +263,15 @@ async def test_self_harm_gets_the_safe_reply_without_a_security_event(session_fa
     assert count == 0
 
 
+async def test_the_last_reply_that_fits_says_the_conversation_is_full(session_factory, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_USER_TURNS_PER_CONVERSATION", 1)
+    client = _GuardedClient([(["Open the test."], _message([]))])
+
+    events, *_ = await _turn(session_factory, client, "cancel invite")
+
+    assert "limit_reached" in events[-1][1]["flags"]
+
+
 def test_follow_up_may_cite_an_article_from_an_earlier_turn():
     from services.chat import cited_article_ids
 
