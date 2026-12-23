@@ -54,7 +54,7 @@ QUERIES: dict[str, str] = {
         GROUP BY 1
         ORDER BY turns DESC
     """,
-    # Resolved rate per topic, from the user's own answer only.
+    # Resolved rate per topic: a support ticket, else the user's own answer.
     "resolved_by_topic": """
         WITH first_topic AS (
             SELECT DISTINCT ON (conversation_id) conversation_id, topic
@@ -66,11 +66,17 @@ QUERIES: dict[str, str] = {
                count(*) AS conversations,
                count(feedback.id) AS answered_the_question,
                round(100.0 * count(feedback.id) / count(*), 1) AS response_pct,
-               count(*) FILTER (WHERE feedback.rating = 1) AS resolved,
-               count(*) FILTER (WHERE feedback.rating = -1) AS not_resolved,
-               round(100.0 * count(*) FILTER (WHERE feedback.rating = 1)
-                     / nullif(count(feedback.id), 0), 1) AS resolved_pct
+               count(*) FILTER (WHERE feedback.rating = 1
+                                  OR conversations.handoff_ticket_id IS NOT NULL) AS resolved,
+               count(*) FILTER (WHERE feedback.rating = -1
+                                  AND conversations.handoff_ticket_id IS NULL) AS not_resolved,
+               round(100.0 * count(*) FILTER (WHERE feedback.rating = 1
+                                  OR conversations.handoff_ticket_id IS NOT NULL)
+                     / nullif(count(*) FILTER (WHERE feedback.id IS NOT NULL
+                                  OR conversations.handoff_ticket_id IS NOT NULL), 0), 1)
+                     AS resolved_pct
         FROM first_topic
+        JOIN conversations ON conversations.id = first_topic.conversation_id
         LEFT JOIN feedback
                ON feedback.conversation_id = first_topic.conversation_id
               AND feedback.kind = 'resolved'
@@ -202,11 +208,16 @@ _PERIOD_SQL = """
         WHERE started_at >= :start AND started_at < :end
     ),
     resolution AS (
-        SELECT count(*) FILTER (WHERE feedback.rating = 1) AS resolved,
-               count(*) FILTER (WHERE feedback.rating = -1) AS not_resolved
-        FROM feedback
-        JOIN period_conversations ON period_conversations.id = feedback.conversation_id
-        WHERE feedback.kind = 'resolved'
+        -- A support ticket counts as resolved, whatever the user answered before it.
+        SELECT count(*) FILTER (WHERE feedback.rating = 1
+                                  OR period_conversations.handoff_ticket_id IS NOT NULL)
+                   AS resolved,
+               count(*) FILTER (WHERE feedback.rating = -1
+                                  AND period_conversations.handoff_ticket_id IS NULL)
+                   AS not_resolved
+        FROM period_conversations
+        LEFT JOIN feedback
+               ON feedback.conversation_id = period_conversations.id AND feedback.kind = 'resolved'
     ),
     thumbs AS (
         SELECT count(*) FILTER (WHERE feedback.rating = 1) AS thumbs_up,
@@ -239,9 +250,9 @@ _PERIOD_SQL = """
     FROM period_turns
 """
 
-# How each conversation of the period ended, one group each. The user's own answer comes first,
-# then a ticket. Silence is never counted as solved or unsolved, only split by what the last real
-# question shows: "no_question" had only greetings or blocked messages.
+# How each conversation of the period ended, one group each. A ticket comes first, then the
+# user's own answer. Silence is never counted as solved or unsolved, only split by what the last
+# real question shows: "no_question" had only greetings or blocked messages.
 _RETURN_DAYS = 7
 _ENDINGS = (
     "solved",
@@ -261,9 +272,9 @@ _ENDINGS_SQL = f"""
         ORDER BY conversation_id, created_at DESC
     )
     SELECT CASE
+               WHEN conversations.handoff_ticket_id IS NOT NULL THEN 'handed_to_support'
                WHEN feedback.rating = 1 THEN 'solved'
                WHEN feedback.rating = -1 THEN 'not_solved'
-               WHEN conversations.handoff_ticket_id IS NOT NULL THEN 'handed_to_support'
                WHEN last_question.conversation_id IS NULL THEN 'no_question'
                WHEN last_question.outcome <> 'answered_cited'
                  OR 'ungrounded' = ANY (last_question.flags)

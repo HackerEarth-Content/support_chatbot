@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckIcon, CloseIcon } from "@support/brand/icons";
+import { CheckIcon } from "@support/brand/icons";
 import { ApiError } from "@support/brand/http";
 import { waitCopy } from "../errors";
 
@@ -9,6 +9,7 @@ type Props = {
   open: () => Promise<string>;
   confirm: (request: HandoffRequest) => Promise<void>;
   onClose: () => void;
+  onStartOver: () => void;
   needsDetails: boolean; // no chat to send, so the words are all support gets
 };
 
@@ -18,15 +19,15 @@ type Step = { kind: "editing"; error: string | null } | { kind: "sending" } | { 
 const SEND_ANIMATION_MS = 1500;
 
 /** "Talk to a person": the user leaves an email, then it becomes a ticket. */
-export function HandoffPanel({ open, confirm, onClose, needsDetails }: Props) {
+export function HandoffPanel({ open, confirm, onClose, onStartOver, needsDetails }: Props) {
   const [step, setStep] = useState<Step>({ kind: "editing", error: null });
   const [email, setEmail] = useState("");
   const [testReference, setTestReference] = useState("");
   const [details, setDetails] = useState("");
-  const heading = useRef<HTMLHeadingElement>(null);
+  const firstField = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    heading.current?.focus();
+    firstField.current?.focus({ preventScroll: true });
     // Only fills in what the user hasn't typed; the form works without it.
     open()
       .then((known) => setTestReference((typed) => typed || known))
@@ -48,17 +49,8 @@ export function HandoffPanel({ open, confirm, onClose, needsDetails }: Props) {
   };
 
   return (
-    <section className="handoff" role="dialog" aria-modal="true" aria-labelledby="handoff-title"
+    <section className="handoff" role="dialog" aria-label="Talk to a person"
       onKeyDown={(event) => event.key === "Escape" && step.kind !== "sending" && onClose()}>
-      <header className="handoff-head">
-        <h2 id="handoff-title" ref={heading} tabIndex={-1}>
-          Talk to a person
-        </h2>
-        <button type="button" className="icon-btn" aria-label="Close" onClick={onClose} disabled={step.kind === "sending"}>
-          <CloseIcon />
-        </button>
-      </header>
-
       {step.kind === "sent" ? (
         <div className="handoff-done" role="status">
           <span className="handoff-done-mark" aria-hidden="true">
@@ -66,8 +58,8 @@ export function HandoffPanel({ open, confirm, onClose, needsDetails }: Props) {
           </span>
           <p className="handoff-done-title">Your request has been sent</p>
           <p>The support team will follow up with you by email.</p>
-          <button type="button" className="btn-link" onClick={onClose}>
-            Back to the conversation
+          <button type="button" className="btn-primary" autoFocus onClick={onStartOver}>
+            Start a new conversation
           </button>
         </div>
       ) : (
@@ -84,6 +76,7 @@ export function HandoffPanel({ open, confirm, onClose, needsDetails }: Props) {
           </label>
           <input
             id="handoff-email"
+            ref={firstField}
             type="email"
             required
             autoComplete="email"

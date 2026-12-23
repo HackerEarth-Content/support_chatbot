@@ -99,17 +99,14 @@ body {
 .notice-list p + p {
   border-top: 1px solid var(--hairline);
 }
-.widget-head .icon-btn,
-.handoff-head .icon-btn {
+.widget-head .icon-btn {
   color: var(--bg-card);
 }
-.widget-head .icon-btn:hover,
-.handoff-head .icon-btn:hover {
+.widget-head .icon-btn:hover {
   background: color-mix(in srgb, var(--bg-card) 14%, transparent);
   color: var(--bg-card);
 }
-.widget-head .icon-btn[aria-label^="Close"]:hover:not(:disabled),
-.handoff-head .icon-btn[aria-label^="Close"]:hover:not(:disabled) {
+.widget-head .icon-btn[aria-label^="Close"]:hover:not(:disabled) {
   background: var(--state-error);
   color: var(--bg-card);
 }
@@ -536,14 +533,6 @@ body {
   color: var(--state-error);
 }
 
-.ticket-note {
-  margin: var(--space-6) 0 0;
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-card-sm);
-  background: var(--state-success-bg);
-  font-size: var(--size-ui);
-}
-
 .jump {
   position: absolute;
   left: 50%;
@@ -682,29 +671,16 @@ body {
   justify-content: center;
 }
 
-/* Talk to a person */
+/* Talk to a person: opens below the widget's header, which stays as it is. */
 .handoff {
   position: absolute;
   inset: 0;
+  grid-row: 2 / -1;
+  grid-column: 1;
   z-index: 10;
   display: flex;
   flex-direction: column;
   background: var(--bg);
-}
-.handoff-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-3) var(--space-2) var(--space-3) var(--space-6);
-  border-bottom: 1px solid var(--hairline);
-  background: var(--bg-dark);
-  color: var(--bg-card);
-}
-.handoff-head h2 {
-  font-size: var(--size-h4);
-}
-.handoff-head h2:focus-visible {
-  box-shadow: none;
 }
 .handoff-form,
 .handoff-done {
@@ -731,7 +707,10 @@ body {
   gap: var(--space-4);
 }
 .handoff-done {
-  align-items: flex-start;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
 }
 .handoff-done-mark {
   display: grid;
@@ -797,11 +776,7 @@ body {
 ::view-transition-old(root) {
   animation-duration: 150ms;
 }
-.messages > li,
-.handoff {
-  animation: rise-in var(--motion) var(--ease) both;
-}
-.topic:active,
+.messages > li,.topic:active,
 .widget-head .icon-btn:active {
   transform: scale(0.96);
 }

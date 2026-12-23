@@ -212,7 +212,8 @@ async def test_overview_groups_every_conversation_by_how_it_ended(empty):
     cited, thanks = ("answered_cited", 9, "invites", ()), ("answered_cited", 1, "greeting_meta", ())
     async with empty() as session, session.begin():
         await chat(session, "1", ("not_covered", 9, "invites", ()), rating=1)  # their answer wins
-        await chat(session, "2", cited, rating=-1, ticket="T1")
+        await chat(session, "2", cited, rating=-1, ticket="T1")  # a ticket beats their "no"
+        await chat(session, "b", cited, rating=-1)
         await chat(session, "3", cited, ticket="T2")
         await chat(session, "4", ("not_covered", 9, "invites", ()), thanks)  # "thanks" is skipped
         await chat(session, "5", ("answered_cited", 9, "invites", ("ungrounded",)))
@@ -232,12 +233,12 @@ async def test_overview_groups_every_conversation_by_how_it_ended(empty):
     assert report["endings"] == {
         "solved": 1,
         "not_solved": 1,
-        "handed_to_support": 1,
+        "handed_to_support": 2,
         "silent_problem": 3,
         "silent_no_problem": 7,
         "no_question": 2,
     }
-    assert report["current"]["resolved_pct"] == 50.0  # yes and no only
+    assert report["current"]["resolved_pct"] == 75.0  # one yes, two tickets, one no
 
 
 async def test_audit_rows_page_newest_first(session_factory):

@@ -29,6 +29,7 @@ type Props = { bridge: Bridge; apiBase: string; supportUrl: string | null; openA
 const STORED_CONVERSATION = "hes:conversation"; // reopened after a reload
 const FULL_CONVERSATION = "hes:full"; // the one that reached its message limit
 const IMAGES_FULL = "hes:images"; // "<conversation>:<limit>" once no more images are taken
+const TICKETED_CONVERSATION = "hes:ticket"; // "<conversation>:<ticket>" once sent to support
 const TOPICS = [
   { icon: LaptopIcon, title: "Taking a test", about: "Link, browser, webcam", ask: "My test link isn't working. What should I do?" },
   { icon: TrophyIcon, title: "Hackathons", about: "Dates, teams, prizes", ask: "Which hackathons are running now?" },
@@ -84,6 +85,11 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
         if (sessionStorage.getItem(FULL_CONVERSATION) === stored) markFull(stored);
         const [imagesFor, limit] = sessionStorage.getItem(IMAGES_FULL)?.split(":") ?? [];
         if (imagesFor === stored) markImagesFull(stored, Number(limit));
+        const [ticketFor, ticket] = sessionStorage.getItem(TICKETED_CONVERSATION)?.split(":") ?? [];
+        if (ticketFor === stored) {
+          setTicketId(ticket ?? null);
+          setEnded(true);
+        }
       })
       .catch(() => sessionStorage.removeItem(STORED_CONVERSATION));
   }, [api, markFull, markImagesFull]);
@@ -235,7 +241,10 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
   }, [api, state.conversationId]);
   const confirm = useCallback(
     async (request: HandoffRequest) => {
-      setTicketId((await api.confirmHandoff(state.conversationId!, request)).ticket_id);
+      const { ticket_id } = await api.confirmHandoff(state.conversationId!, request);
+      sessionStorage.setItem(TICKETED_CONVERSATION, `${state.conversationId}:${ticket_id}`);
+      setTicketId(ticket_id);
+      setEnded(true);
     },
     [api, state.conversationId],
   );
@@ -251,6 +260,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
     }
   };
 
+  const covered = handoffOpen; // by the support form, below the header
   const rateable = answerToRate(state);
   const canHandOff = state.conversationId !== null && state.messages.length > 0 && !ticketId;
   const empty = state.messages.length === 0;
@@ -271,7 +281,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
         <div className="widget-actions">
           <NoticeBell api={api} open={open} />
           {!empty && (
-            <button type="button" className="icon-btn" aria-label="New conversation" title="New conversation" onClick={startOver}>
+            <button type="button" className="icon-btn" aria-label="New conversation" title="New conversation" onClick={startOver} disabled={handoffOpen}>
               <PlusIcon />
             </button>
           )}
@@ -283,7 +293,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
         </div>
       </header>
 
-      <div className="widget-log" ref={log} onScroll={onScroll}>
+      <div className="widget-log" ref={log} onScroll={onScroll} inert={covered}>
         {empty ? (
           <div className="welcome">
             <div className="welcome-hero">
@@ -322,7 +332,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
                 ) : (
                   <Reply message={message} onRetry={ended ? undefined : retry} />
                 )}
-                {message.kind === "assistant" && message.id === rateable && (
+                {message.kind === "assistant" && message.id === rateable && !ticketId && (
                   <Feedback
                     message={message}
                     onRate={rate}
@@ -354,11 +364,6 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
             ))}
           </ol>
         )}
-        {ticketId && !handoffOpen && (
-          <p className="ticket-note" role="status">
-            Your request is with the support team. They'll follow up by email.
-          </p>
-        )}
       </div>
 
       {!atBottom && !empty && (
@@ -368,16 +373,20 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
         </button>
       )}
 
-      <div className="widget-foot">
+      <div className="widget-foot" inert={covered}>
         {ended ? (
           <div className="ended">
             <p role="status">
-              {full ? "This conversation has reached its message limit." : "This conversation has ended."}
+              {ticketId
+                ? "Your request is with the support team. They'll follow up by email."
+                : full
+                  ? "This conversation has reached its message limit."
+                  : "This conversation has ended."}
             </p>
             {/* After a "No", reaching a person is the one primary action. */}
             <button
               type="button"
-              className={latest?.kind === "assistant" && latest.rating === "down" ? "btn-link" : "btn-primary"}
+              className={!ticketId && latest?.kind === "assistant" && latest.rating === "down" ? "btn-link" : "btn-primary"}
               onClick={startOver}
             >
               Start a new conversation
@@ -390,7 +399,12 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
       </div>
 
       {handoffOpen && state.conversationId && (
-        <HandoffPanel open={openForm} confirm={confirm} needsDetails={empty} onClose={() => (setHandoffOpen(false), setFocusSignal((n) => n + 1))} />
+        <HandoffPanel open={openForm} confirm={confirm} needsDetails={empty} onStartOver={startOver} onClose={() => {
+          // Sent from the home screen: there is no chat to go back to.
+          if (ticketId && empty) return startOver();
+          setHandoffOpen(false);
+          setFocusSignal((n) => n + 1);
+        }} />
       )}
 
       <div className="visually-hidden" aria-live="polite">

@@ -615,7 +615,7 @@ const ENDINGS: { key: Ending; label: string; how: string }[] = [
   {
     key: "handed_to_support",
     label: "Handed to support",
-    how: "A ticket was created, with no yes or no",
+    how: "A ticket was created. Counted as resolved",
   },
   {
     key: "silent_problem",

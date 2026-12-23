@@ -85,7 +85,8 @@ switch and feature switches, settings, audit log by month, week and day. Light t
 Every API route starts its response within 250 ms (p95). Slow work (handoff send, event
 add, refresh and feed, question analysis, article outline) answers `202 {"job_id"}` when it isn't
 ready at once; poll `GET /v1/conversations/{id}/jobs/{job_id}` or `GET /v1/admin/jobs/{job_id}`.
-Jobs live in the API process, so run one replica or move them to a table first. The 30 and 90 day
+A job that answers 202 is recorded in `jobs`, so any replica can answer the poll; the work runs in
+the process that started it, and a crash loses it (send again). The 30 and 90 day
 overviews are stored (`overview_summaries`) and recomputed every 5 minutes. Slower responses are
 logged as `slow_request`. `uv run pytest tests/test_latency.py -s` (from `backend/`) seeds 90 days
 at 300 conversations a day and prints each route's p95, with models, HubSpot and page fetches
@@ -94,7 +95,7 @@ screenshot takes about 100 ms. The Cloudflare bot check is an outside call and i
 
 ## Before going live
 
-- Set `HUBSPOT_TICKETS_KEY` (without it no ticket is created) and `ALERT_WEBHOOK_URL`.
+- Set `HUBSPOT_TICKETS_WRITE_KEY` and `SUPPORT_PIPELINE_ID` (without them no ticket is created) and `ALERT_WEBHOOK_URL`.
 - Set `ENVIRONMENT=production` (turns off the test-token route and API docs).
 - The platform must sign candidate tokens and embed the widget.
 - Give candidates with a running timer an urgent support route.
@@ -226,11 +227,17 @@ else gets a fixed reply and is listed under "Unrelated image". A chat takes 5 im
 **Handoff to support.** `POST /v1/conversations/{id}/handoff/form` records that the form was
 opened and returns `{"test_reference"}`; `POST /v1/conversations/{id}/handoff {"contact_email",
 "test_reference"?, "details"?}` creates a HubSpot ticket with the redacted transcript (201
-`{"ticket_id"}`; again returns the same ticket, 200), then adds a short model-written note to it.
+`{"ticket_id"}`; again returns the same ticket, 200), closes the chat (further messages get 409),
+counts it as resolved, then adds a short model-written note to it.
 The typed address is marked unverified, goes to the ticket only and is never linked to a HubSpot
 contact.
-Sending answers `202 {"job_id"}` when slow (see Speed). Needs `HUBSPOT_TICKETS_KEY`, a private-app key with tickets write. Erasure
-does not delete tickets already in HubSpot. Limits are in `services/rate_limit.py`, retention
+Sending answers `202 {"job_id"}` when slow (see Speed). HubSpot gets 5 s in all.
+Needs `SUPPORT_PIPELINE_ID` (the only pipeline tickets are created in; `HUBSPOT_TICKET_STAGE`
+picks the stage within it) and
+`HUBSPOT_TICKETS_WRITE_KEY`, a private-app key with the `tickets` scope (create,
+update and search: after a timeout it looks for the ticket before creating another). Erasure
+does not delete tickets already in HubSpot. Sending a message with the same `client_message_id`
+again follows the first reply instead of starting a second one. Limits are in `services/rate_limit.py`, retention
 periods in `core/config.py`.
 
 **Feedback and analytics.** `PUT /v1/conversations/{id}/turns/{turn_id}/feedback`
@@ -239,8 +246,8 @@ periods in `core/config.py`.
 Every turn records its topic (tagged by the Haiku input guard), outcome, flags, sections read,
 articles cited, cost and timings, with no message text, for every audience.
 `GET /v1/admin/insights?days=30` (admin token) runs the queries in `services/insights.py`:
-most asked topics, outcomes and resolved rate per topic (resolved only from the user's own
-answer, shown with the response rate), most cited articles with their ratings, weakest topics,
+most asked topics, outcomes and resolved rate per topic (resolved: a support ticket or the
+user's own "yes", shown with the response rate), most cited articles with their ratings, weakest topics,
 documentation gaps, cost and latency per topic, a daily health line (volume, speed, cost,
 failure rates). Point a dashboard tool at the same SQL.
 
