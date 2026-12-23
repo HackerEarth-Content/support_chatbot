@@ -67,7 +67,7 @@ def section_content_hash(title: str, heading: str, body_markdown: str) -> str:
 
 
 async def enrich_section(
-    client: AsyncAnthropic, section: dict, session_factory=None
+    client: AsyncAnthropic, section: dict, calls: list | None = None
 ) -> dict | None:
     """{"summary", "example_questions"}, or None if Claude declined."""
     started = time.monotonic()
@@ -87,10 +87,8 @@ async def enrich_section(
         ],
         output_config={"effort": "low", "format": _OUTPUT_FORMAT},
     )
-    if session_factory:
-        await record_call(
-            session_factory, response, LlmCallPurpose.ENRICHMENT, "help-article", started
-        )
+    if calls is not None:
+        calls.append((response, started))  # the caller records the cost
     if response.stop_reason == "refusal":
         return None
     text = next(block.text for block in response.content if block.type == "text")
@@ -149,9 +147,18 @@ async def enrich_pending_sections(
     limit = asyncio.Semaphore(parallel_calls)
     outcomes = {"enriched": 0, "declined": 0, "failed": 0}
 
+    calls: list = []
+
+    async def record() -> None:  # here, not in the parallel calls: one write at a time
+        while calls:
+            response, started = calls.pop()
+            await record_call(
+                session_factory, response, LlmCallPurpose.ENRICHMENT, "help-article", started
+            )
+
     async def enrich(section: dict) -> tuple[dict, dict | None]:
         async with limit:
-            return section, await enrich_section(client, section, session_factory)
+            return section, await enrich_section(client, section, calls)
 
     for finished in asyncio.as_completed([enrich(section) for section in pending]):
         try:
@@ -160,6 +167,8 @@ async def enrich_pending_sections(
             logger.exception("section_enrichment_failed")
             outcomes["failed"] += 1
             continue
+        finally:
+            await record()
         if enrichment is None:
             outcomes["declined"] += 1
             continue
