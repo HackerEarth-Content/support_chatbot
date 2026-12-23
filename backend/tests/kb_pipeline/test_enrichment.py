@@ -33,6 +33,8 @@ class _FakeClient:
         return SimpleNamespace(
             stop_reason="end_turn",
             content=[SimpleNamespace(type="text", text=json.dumps(self._payload))],
+            model="claude-test",
+            usage=SimpleNamespace(model_dump=lambda: {"input_tokens": 1, "output_tokens": 1}),
         )
 
 

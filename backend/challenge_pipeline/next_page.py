@@ -16,14 +16,21 @@ from datetime import UTC, datetime
 
 from kb_pipeline.sections import html_to_markdown
 
-_PUSH = re.compile(r"self\.__next_f\.push\(\[\d+,(\".*?\")\]\)</script>", re.S)
+_PUSH_START = "self.__next_f.push(["
+_PUSH = re.compile(r"self\.__next_f\.push\(\[\d+,(\".*\")\]\)", re.S)
 _ROW_START = re.compile(rb"([0-9a-f]+):(?:T([0-9a-f]+),)?")
 _REFERENCE = re.compile(r"\$[0-9a-f]+")
 _EVENT_KEY = '"initialEventData":{'
 
 
 def _payload(html: str) -> str:
-    return "".join(json.loads(chunk) for chunk in _PUSH.findall(html))
+    # One match per script, so a hostile page can't make the search quadratic.
+    chunks = []
+    for script in html.split("</script>"):
+        start = script.find(_PUSH_START)
+        if start >= 0 and (found := _PUSH.fullmatch(script, start)):
+            chunks.append(found[1])
+    return "".join(json.loads(chunk) for chunk in chunks)
 
 
 def _text_rows(payload: str) -> dict[str, str]:
@@ -71,8 +78,11 @@ def next_event_text(html: str) -> str | None:
     """The event page as text, or None when the page has no embedded event record."""
     if "self.__next_f" not in html:
         return None
-    payload = _payload(html)
-    event = _event(payload)
+    try:
+        payload = _payload(html)
+        event = _event(payload)
+    except (ValueError, RecursionError):  # a malformed page is read as ordinary HTML
+        return None
     if event is None:
         return None
     rows = _text_rows(payload)

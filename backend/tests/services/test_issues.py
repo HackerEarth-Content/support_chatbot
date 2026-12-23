@@ -26,7 +26,7 @@ async def _turn(
     factory, user, outcome="answered_cited", *, topic="invites", flags=(), ago=10, rating=None
 ):
     """One conversation with one reply, `ago` minutes ago."""
-    user_hash = f"{user:064x}"
+    user_hash = f"a{user:063x}"  # zero-padded ids are test traffic, which opens no issue
     async with factory() as session, session.begin():
         conversation = Conversation(user_hash=user_hash, prompt_version="t")
         session.add(conversation)
