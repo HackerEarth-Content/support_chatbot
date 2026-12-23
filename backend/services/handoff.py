@@ -166,6 +166,8 @@ async def mark_drafted(
 async def _mark_outcome(
     session: AsyncSession, conversation_id: UUID, caller: Caller, ticket_id: str | None
 ) -> None:
+    if await session.get(Conversation, conversation_id) is None:
+        return  # erased meanwhile: nothing to hang the record on
     handoff = await _open_handoff(session, conversation_id)
     if handoff is None:  # confirmed without opening the form (an API client)
         handoff = Handoff(
@@ -298,6 +300,9 @@ async def create_ticket(
             raise
         async with session_factory() as session, session.begin():
             conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+            if conversation is None:  # the user's data was erased while HubSpot answered
+                logger.error("handoff_ticket_needs_manual_erasure", ticket_id=ticket_id)
+                return ticket_id, False  # no note either
             conversation.handoff_ticket_id = ticket_id
             conversation.handoff_claimed_until = None
             conversation.handoff_unconfirmed_since = None
@@ -321,6 +326,12 @@ async def _release_claim(
     """After a failed attempt. If a ticket may exist, the next one waits until search shows it."""
     async with session_factory() as session, session.begin():
         conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+        if conversation is None:  # erased meanwhile
+            if maybe_created:
+                logger.error(
+                    "handoff_ticket_may_need_manual_erasure", conversation=str(conversation_id)
+                )
+            return
         if maybe_created:
             conversation.handoff_claimed_until = datetime.now(UTC) + _SEARCH_LAG
         else:

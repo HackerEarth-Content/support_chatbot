@@ -13,6 +13,7 @@ from core.auth import Caller
 from core.config import settings
 from core.orm import Conversation, Handoff, HandoffTrigger, Message, ServiceMode
 from services import handoff, service_mode
+from services.erasure import erase_user
 
 _CALLER = Caller("e" * 64)
 _EMAIL = "asha@example.com"
@@ -357,3 +358,23 @@ async def test_no_ticket_is_created_without_a_pipeline(session_factory, monkeypa
         await _send(session_factory, conversation, _hubspot(requests))
 
     assert requests == []
+
+
+@pytest.mark.parametrize("status", [201, 500])
+async def test_data_erased_while_hubspot_answers_leaves_nothing_behind(session_factory, status):
+    conversation = await _conversation(session_factory)
+
+    async def erase_then_answer(request):
+        await erase_user(session_factory, _CALLER.user_hash)
+        return httpx.Response(status, json={"id": "9"})
+
+    http = httpx.AsyncClient(
+        base_url="https://hubspot.test", transport=httpx.MockTransport(erase_then_answer)
+    )
+    if status == 201:
+        assert await _send(session_factory, conversation, http) == ("9", False)
+    else:
+        with pytest.raises(handoff.HandoffUnavailableError):
+            await _send(session_factory, conversation, http)
+
+    assert await _handoff_rows(session_factory) == []

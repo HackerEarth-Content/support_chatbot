@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from core.orm import (
     Conversation,
+    Job,
     LlmCall,
     Message,
     RateLimitWindow,
@@ -91,3 +92,15 @@ async def test_erasure_removes_one_users_data_and_keeps_cost_rows(session_factor
         assert erased_conversation not in messages and kept_conversation in messages
         hashes = (await session.scalars(select(SecurityEvent.user_hash))).all()
         assert _ERASED not in hashes and _KEPT in hashes
+
+
+async def test_saved_job_results_go_with_their_conversation(session_factory):
+    async with session_factory() as session, session.begin():
+        erased, _ = await _seed(session, _ERASED)
+        kept, _ = await _seed(session, _KEPT)
+        session.add_all([Job(id="a" * 32, owner=str(erased)), Job(id="b" * 32, owner=str(kept))])
+
+    await erase_user(session_factory, _ERASED)
+
+    async with session_factory() as session:
+        assert (await session.scalars(select(Job.id))).all() == ["b" * 32]
