@@ -333,7 +333,9 @@ export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Pr
                     <p className="still-stuck">
                       <span>Still stuck?</span>
                       <button type="button" className="btn-link" onClick={() => setHandoffOpen(true)}>
-                        {message.flags.some((flag) => TICKET_FLAGS.has(flag)) ? "Raise a support ticket" : "Talk to a person"}
+                        {message.flags.some((flag) => TICKET_FLAGS.has(flag) || flag === "handoff:no_answer")
+                          ? "Raise a support ticket"
+                          : "Talk to a person"}
                       </button>
                     </p>
                   ))}

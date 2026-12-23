@@ -38,7 +38,8 @@ flowchart TD
    puts a "Raise a support ticket" button under the reply. The candidate gives an email, and if
    they like the test and what went
    wrong; nothing is sent until they press Send. The note for support is written after that.
-6. **Feedback.** One "Did this solve your issue?" per chat; the answer closes the chat.
+6. **Feedback.** One "Did this solve your issue?" per chat; the answer closes the chat. It is not
+   asked while the bot is asking a question.
 
 There are no accounts: every chat is an anonymous session. Questions and answers are stored with
 personal details removed and deleted after 90 days (`TRANSCRIPT_RETENTION_DAYS`), so a reload

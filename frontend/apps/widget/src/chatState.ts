@@ -133,7 +133,7 @@ export const isBusy = (state: ChatState): boolean =>
 
 /** Flags that put a "Raise a support ticket" button under the reply. The form never opens by
  * itself: the candidate reads the reply first. */
-export const TICKET_FLAGS = new Set(["handoff:action_request", "handoff:asked_for_human", "handoff:no_answer"]);
+export const TICKET_FLAGS = new Set(["handoff:action_request", "handoff:asked_for_human"]);
 
 /** The reply to someone in distress stands alone: no rating question or ticket link under it. */
 export const SAFETY_FLAG = "guard:self_harm";
@@ -144,5 +144,5 @@ export const answerToRate = (state: ChatState): string | null => {
   const answered = state.messages.find((m) => m.kind === "assistant" && m.rating !== null);
   if (answered) return answered.id;
   const last = state.messages.at(-1);
-  return last?.kind === "assistant" && last.phase === "done" && last.text && !last.flags.includes("handoff:asked_for_human") && !last.flags.includes(SAFETY_FLAG) ? last.id : null;
+  return last?.kind === "assistant" && last.phase === "done" && last.text && !last.flags.includes("handoff:asked_for_human") && !last.flags.includes(SAFETY_FLAG) && !last.flags.includes("question") ? last.id : null;
 };

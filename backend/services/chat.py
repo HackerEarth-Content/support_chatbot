@@ -418,7 +418,20 @@ async def run_turn(
             and not (result.read_challenge_ids)
         ):
             flags.append("from_notice" if result.by_notice else "no_citation")
-        # Only staff can act on it: the answer (often a policy) is shown, then the handoff form.
+        # A clarifying question is not a missing answer, and there is nothing to rate yet.
+        # shortcut: one uncited paragraph ending in "?"; have the model say so if this misses.
+        reply = answer.strip()
+        if (
+            result
+            and not result.refused
+            and result.covered is not True
+            and not cited
+            and reply.endswith("?")
+            and "\n" not in reply
+        ):
+            flags.append("question")
+            result.covered = None
+        # Only staff can act on it: the answer (often a policy) is shown, then a ticket button.
         can_hand_off = runtime_settings.enabled("HANDOFF_ENABLED")
         staff_only = (
             can_hand_off

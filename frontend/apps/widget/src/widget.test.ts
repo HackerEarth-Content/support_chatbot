@@ -68,6 +68,12 @@ describe("chatReducer", () => {
     expect(answerToRate(state)).toBe(null);
   });
 
+  it("asks for no rating while the bot is asking a question", () => {
+    let state = chatReducer(sent(), { type: "text", replyId: "r", delta: "Which test?", eventId: 1 });
+    state = chatReducer(state, { type: "done", replyId: "r", flags: ["question"], eventId: 2 });
+    expect(answerToRate(state)).toBe(null);
+  });
+
   it("takes back a message the server refused", () => {
     expect(chatReducer(sent(), { type: "unsent", replyId: "r" }).messages).toEqual([]);
   });

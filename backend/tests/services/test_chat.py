@@ -351,6 +351,20 @@ async def test_not_covered_is_recorded_from_the_lookup_step(session_factory):
     assert turn.outcome == "not_covered" and "not_covered" in turn.flags
 
 
+async def test_a_clarifying_question_is_not_a_gap(session_factory):
+    script = [
+        ([], _message([_tool_use("answer", {"covered": False})], "tool_use")),
+        (["Which problem are you having with your test?"], _message([])),
+    ]
+
+    client = _GuardedClient(script)
+    _, _, _, _, conversation = await _turn(session_factory, client, "i need help with a test")
+
+    turn = await _latest_turn(session_factory, conversation)
+    assert "question" in turn.flags and "not_covered" not in turn.flags
+    assert turn.outcome != "not_covered"
+
+
 @pytest.mark.parametrize(
     ("pinned", "by_notice", "outcome", "flag"),
     [
