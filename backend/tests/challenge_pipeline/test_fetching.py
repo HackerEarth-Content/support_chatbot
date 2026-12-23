@@ -1,6 +1,7 @@
 """Tests for challenge link rules and fetching through the fake hackerearth.com."""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -14,6 +15,7 @@ from challenge_pipeline.fetching import (
     fetch_page,
     resolve_url,
 )
+from challenge_pipeline.next_page import next_event_text
 from tests.challenge_pipeline.conftest import LP_URL
 
 OLD_KEY = "https://www.hackerearth.com/challenges/hackathon/contextcon-remember-everything"
@@ -25,6 +27,10 @@ OLD_KEY = "https://www.hackerearth.com/challenges/hackathon/contextcon-remember-
         (LP_URL, LP_URL),
         ("HTTP://hackerearth.com/LP/challenges/contextcon/?ref=mail#faq", LP_URL),
         (OLD_KEY + "/", OLD_KEY),
+        (
+            "https://www.hackerearth.com/community/challenges/competitive/a-_-2026/",
+            "https://www.hackerearth.com/community/challenges/competitive/a-_-2026",
+        ),
     ],
 )
 def test_every_spelling_of_a_link_has_one_key(link, key):
@@ -134,3 +140,17 @@ async def test_a_page_that_never_finishes_is_given_up(monkeypatch):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         with pytest.raises(FetchError, match="too long"):
             await fetch_page(client, LP_URL)
+
+
+def test_an_event_page_drawn_in_the_browser_is_read_from_its_data():
+    faq = "<p>Is it free? Yes.</p>"
+    payload = (
+        f'58:T{len(faq):x},{faq}47:{{"initialEventData":{{"title":"Demo Hack","faq":"$58"}}}}\n'
+    )
+    html = f"<script>self.__next_f.push([1,{json.dumps(payload)}])</script>"
+
+    text = next_event_text(html)
+
+    assert "# Demo Hack" in text
+    assert "Is it free? Yes." in text
+    assert next_event_text("<p>An ordinary page</p>") is None

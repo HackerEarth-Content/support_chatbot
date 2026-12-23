@@ -2,13 +2,9 @@
 
 run_turn yields (event, data) pairs; services/turn_stream.py turns them into server-sent events.
 
-What is kept depends on who is asking:
-- Customers (recruiter/admin): user and assistant messages are stored redacted, so they can
-  see their transcript and resume a dropped reply.
-- Community users (candidates): no message text is stored. Their conversation context lives
-  only in memory (Redis without persistence, or this process) for COMMUNITY_CONTEXT_TTL_MINUTES.
-For everyone: llm_calls / tool_calls telemetry (no message text) and security events (redacted
-excerpt) are stored, because cost control and abuse handling need them.
+User and assistant messages are stored redacted (purged after TRANSCRIPT_RETENTION_DAYS), so a
+reload keeps the chat, a dropped reply can be resumed and support can read what went wrong.
+Screenshots are used for one reply and never stored.
 """
 
 from __future__ import annotations
@@ -16,8 +12,6 @@ from __future__ import annotations
 import asyncio
 import json
 import random
-import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from decimal import Decimal
@@ -27,7 +21,6 @@ import anthropic
 import structlog
 from anthropic import AsyncAnthropic
 from fastapi import HTTPException, status
-from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -59,7 +52,6 @@ from services import (
     ops,
     output_guard,
     runtime_settings,
-    screenshots,
     service_mode,
 )
 from services.agent import (
@@ -80,13 +72,13 @@ from services.screenshots import Screenshot
 
 logger = structlog.get_logger(__name__)
 
-_HISTORY_MESSAGES = history_summary.HISTORY_MESSAGES  # older ones: summarised (customers)
+_HISTORY_MESSAGES = history_summary.HISTORY_MESSAGES  # older ones: summarised
 _DEGRADED_LINKS = 3
 _MAX_STORED_ARGUMENT_CHARACTERS = 2000
 _MAX_EXCERPT_CHARACTERS = 500
 WITHHELD_INTRO = (
-    "I couldn't confirm the answer to this in the help centre, and it's the kind of question "
-    "where a wrong answer would cost you, so I won't guess. These articles may help:\n\n"
+    "Please raise a support ticket so the team can confirm this and sort it out at the "
+    "earliest. These articles may help in the meantime:\n\n"
 )
 DEGRADED_INTRO = (
     "I'm having trouble answering right now. These help-centre articles may help, "
@@ -94,76 +86,10 @@ DEGRADED_INTRO = (
 )
 
 
-class _CommunityContext:
-    """Recent turns of community conversations, never written to disk.
-
-    With REDIS_URL set, kept in Redis so every replica sees them; that Redis must run without
-    persistence (`--save "" --appendonly no`) and with an eviction policy. Otherwise kept in
-    this process's memory (local development, or one replica). Bounded in size and age.
-    """
-
-    _MAX_CONVERSATIONS = 20_000  # memory backend; Redis is bounded by its maxmemory
-
-    def __init__(self) -> None:
-        self._items: OrderedDict[UUID, tuple[float, list[tuple[str, str, list[str]]]]] = (
-            OrderedDict()
-        )
-        self._redis: Redis | None = None
-
-    def _ttl(self) -> int:
-        return settings.COMMUNITY_CONTEXT_TTL_MINUTES * 60
-
-    def _client(self) -> Redis | None:
-        if self._redis is None and settings.REDIS_URL:
-            self._redis = Redis.from_url(settings.REDIS_URL)
-        return self._redis
-
-    @staticmethod
-    def _key(conversation_id: UUID) -> str:
-        return f"community_context:{conversation_id}"
-
-    async def get(self, conversation_id: UUID) -> list[tuple[str, str, list[str]]]:
-        if redis := self._client():
-            raw = await redis.get(self._key(conversation_id))
-            return [tuple(entry) for entry in json.loads(raw)] if raw else []
-        item = self._items.get(conversation_id)
-        if item is None or time.monotonic() - item[0] > self._ttl():
-            self._items.pop(conversation_id, None)
-            return []
-        return list(item[1])
-
-    async def forget(self, conversation_id: UUID) -> None:
-        if redis := self._client():
-            await redis.delete(self._key(conversation_id))
-        self._items.pop(conversation_id, None)
-
-    async def append(self, conversation_id: UUID, *entries: tuple[str, str, list[str]]) -> None:
-        history = [*await self.get(conversation_id), *entries][-_HISTORY_MESSAGES:]
-        if redis := self._client():
-            # one reply at a time per conversation, so this read-then-write cannot race
-            await redis.set(self._key(conversation_id), json.dumps(history), ex=self._ttl())
-            return
-        self._items[conversation_id] = (time.monotonic(), history)
-        self._items.move_to_end(conversation_id)
-        while len(self._items) > self._MAX_CONVERSATIONS:
-            self._items.popitem(last=False)
-
-    async def close(self) -> None:
-        if self._redis is not None:
-            await self._redis.aclose()
-            self._redis = None
-
-
-COMMUNITY_CONTEXT = _CommunityContext()
-
-
 async def create_conversation(
     session: AsyncSession, caller: Caller, kb_snapshot_id: int
 ) -> Conversation:
     conversation = Conversation(
-        persona=caller.persona,
-        channel=caller.channel,
-        tenant_id=caller.tenant_id,
         user_hash=caller.user_hash,
         kb_snapshot_id=kb_snapshot_id,
         prompt_version=PROMPT_VERSION,
@@ -246,11 +172,7 @@ def degraded_answer(view: KnowledgeBaseView, user_text: str) -> str:
 def withheld_answer(view: KnowledgeBaseView, read_ids: list[str], user_text: str) -> str:
     """A high-risk answer that failed the grounding check is replaced, not shown."""
     links = _article_links(view, read_ids or view.bm25.search(user_text, _DEGRADED_LINKS * 3))
-    return (
-        WITHHELD_INTRO
-        + links
-        + "\n\nFor anything specific to your account, please contact HackerEarth support."
-    )
+    return WITHHELD_INTRO + links
 
 
 def _stored_arguments(arguments: dict) -> dict:
@@ -273,19 +195,16 @@ async def run_turn(
     page_url: str | None = None,
 ) -> AsyncIterator[tuple[str, dict | list]]:
     """Events: `status` {tool} while it reads the help centre, `text` {delta}…, then
-    `sources` […], then `done` {message_id, flags} (message_id is null for community users)."""
+    `sources` […], then `done` {message_id, flags}."""
     async with session_factory() as session, session.begin():
-        if caller.is_customer:
-            stored = (
-                await session.execute(
-                    select(Message.role, Message.text_redacted, Message.cited_article_ids)
-                    .where(Message.conversation_id == conversation.id)
-                    .order_by(Message.created_at.desc(), Message.id.desc())
-                    .limit(_HISTORY_MESSAGES)
-                )
-            ).all()
-        else:
-            stored = list(reversed(await COMMUNITY_CONTEXT.get(conversation.id)))
+        stored = (
+            await session.execute(
+                select(Message.role, Message.text_redacted, Message.cited_article_ids)
+                .where(Message.conversation_id == conversation.id)
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(_HISTORY_MESSAGES)
+            )
+        ).all()
         earlier_events = dict(
             (
                 await session.execute(
@@ -295,25 +214,18 @@ async def run_turn(
                 )
             ).all()
         )
-        notices = await ops.active_notices(session, caller.persona)
+        notices = await ops.active_notices(session)
         live_challenges = await challenges.load_live_challenges(session)
-        earlier_summary = (
-            await session.scalar(
-                select(Conversation.history_summary).where(Conversation.id == conversation.id)
-            )
-            if caller.is_customer
-            else None
+        earlier_summary = await session.scalar(
+            select(Conversation.history_summary).where(Conversation.id == conversation.id)
         )
-        if caller.is_customer:
-            user_message = Message(
+        session.add(
+            Message(
                 conversation_id=conversation.id,
                 role=MessageRole.USER,
                 text_redacted=await aredact(user_text),
             )
-            session.add(user_message)
-            if screenshot:
-                await session.flush()
-                await screenshots.keep(session, user_message.id, conversation.id, screenshot)
+        )
     state = await service_mode.current_state(session_factory)
     if state.mode != ServiceMode.NORMAL:  # kill switch or spend cap: no model calls at all
         async for event in _reply_without_models(
@@ -330,7 +242,6 @@ async def run_turn(
     guard_task = asyncio.create_task(
         input_guard.classify(
             client,
-            persona=caller.persona,
             user_hash=caller.user_hash,
             earlier_user_messages=[text for role, text in history if role == MessageRole.USER],
             message=user_text,
@@ -357,7 +268,6 @@ async def run_turn(
             view,
             model=settings.AGENT_MODEL,
             effort=settings.AGENT_EFFORT,
-            persona=caller.persona,
             user_hash=caller.user_hash,
             conversation=messages,
             max_tool_rounds=settings.MAX_TOOL_ROUNDS_PER_TURN,
@@ -413,9 +323,12 @@ async def run_turn(
             security = (SecurityCategory.CANARY_LEAK, 1)
         elif asked_for_person:  # they asked for a person: no answer stands in the way
             result, held = None, []
-            handoff_trigger = HandoffTrigger.ASKED_FOR_HUMAN
-            flags.append(f"handoff:{handoff_trigger}")
-            reply = handoff.HANDOFF_REPLY
+            if runtime_settings.enabled("HANDOFF_ENABLED"):
+                handoff_trigger = HandoffTrigger.ASKED_FOR_HUMAN
+                flags.append(f"handoff:{handoff_trigger}")
+                reply = handoff.HANDOFF_REPLY
+            else:
+                reply = handoff.HANDOFF_OFF_REPLY
         else:
             tail = stream_filter.flush()  # the last words, held back until the end
             if verdict.high_risk:
@@ -496,8 +409,10 @@ async def run_turn(
         ):
             flags.append("from_notice" if result.by_notice else "no_citation")
         # Only staff can act on it: the answer (often a policy) is shown, then the handoff form.
+        can_hand_off = runtime_settings.enabled("HANDOFF_ENABLED")
         staff_only = (
-            result is not None
+            can_hand_off
+            and result is not None
             and not result.refused
             and handoff.rule_trigger(False, verdict.category if verdict else None)
             == HandoffTrigger.ACTION_REQUEST
@@ -508,7 +423,8 @@ async def run_turn(
         if result and not result.refused and result.covered is False and not result.by_notice:
             flags.append("not_covered")
             if (
-                not staff_only
+                can_hand_off
+                and not staff_only
                 and verdict
                 and verdict.topic not in handoff.NO_ANSWER_TOPICS_EXCLUDED
             ):
@@ -545,9 +461,6 @@ async def run_turn(
             security,
             turn_id=turn_id,
             analytics={
-                "persona": caller.persona,
-                "channel": caller.channel,
-                "tenant_id": caller.tenant_id,
                 "topic": verdict.topic if verdict else None,
                 "outcome": outcome,
                 "flags": flags,
@@ -561,7 +474,6 @@ async def run_turn(
                     session_factory,
                     conversation_id=conversation.id,
                     turn_id=turn_id,
-                    persona=caller.persona,
                     trigger=handoff_trigger,
                     topic=verdict.topic if verdict else None,
                     challenge_id=page_challenge_id
@@ -574,7 +486,7 @@ async def run_turn(
             except Exception:  # analytics must never cost the user their reply
                 logger.exception("handoff_offer_not_recorded", conversation_id=str(conversation.id))
         # The two messages just stored push older ones out of a full window: summarise those.
-        if caller.is_customer and len(stored) >= _HISTORY_MESSAGES - 2:
+        if len(stored) >= _HISTORY_MESSAGES - 2:
             history_summary.summarise_in_background(
                 session_factory, client, conversation.id, caller.user_hash
             )
@@ -628,9 +540,6 @@ async def _reply_without_models(
         None,
         turn_id=turn_id,
         analytics={
-            "persona": caller.persona,
-            "channel": caller.channel,
-            "tenant_id": caller.tenant_id,
             "outcome": TurnOutcome.DEGRADED,
             "flags": flags,
         },
@@ -722,7 +631,7 @@ async def _store_turn(
     *,
     turn_id: UUID | None = None,
     analytics: dict | None = None,
-) -> int | None:
+) -> int:
     conversation_id = conversation.id
     async with session_factory() as session, session.begin():
         if security:
@@ -751,22 +660,14 @@ async def _store_turn(
                 )
             log = logger.error if severity == 1 else logger.warning
             log("security_event", category=category, ended=ended)
-        message = None
-        if caller.is_customer:
-            message = Message(
-                conversation_id=conversation_id,
-                role=MessageRole.ASSISTANT,
-                text_redacted=await aredact(answer),
-                cited_article_ids=cited,
-                guard_flags=flags,
-            )
-            session.add(message)
-        else:
-            await COMMUNITY_CONTEXT.append(
-                conversation_id,
-                (MessageRole.USER, await aredact(user_text), []),
-                (MessageRole.ASSISTANT, await aredact(answer), cited),
-            )
+        message = Message(
+            conversation_id=conversation_id,
+            role=MessageRole.ASSISTANT,
+            text_redacted=await aredact(answer),
+            cited_article_ids=cited,
+            guard_flags=flags,
+        )
+        session.add(message)
         total_cost = Decimal(0)
         for purpose, prompt_version, call in calls:
             row = LlmCall(
@@ -807,4 +708,4 @@ async def _store_turn(
                 .values(**(analytics or {}), cost_usd=total_cost)
             )
         await session.flush()
-        return message.id if message else None
+        return message.id

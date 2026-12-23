@@ -19,6 +19,7 @@ def test_challenge_routes_need_the_admin_token(monkeypatch):
     assert client.get("/v1/admin/challenges").status_code == 401
     assert client.post("/v1/admin/challenges", json={"url": "x"}).status_code == 401
     assert client.post("/v1/admin/challenges/1/refresh").status_code == 401
+    assert client.put("/v1/admin/challenges/1/updates", json={"updates": "x"}).status_code == 401
 
 
 def test_only_known_states_and_decisions_are_accepted(monkeypatch):
@@ -29,4 +30,7 @@ def test_only_known_states_and_decisions_are_accepted(monkeypatch):
     assert draft.status_code == 422  # a challenge never goes back to draft
     publish = client.post("/v1/admin/challenges/1/versions/2/publish", headers=headers)
     assert publish.status_code == 422
+    long_updates = {"updates": "x" * 2001}
+    updates = client.put("/v1/admin/challenges/1/updates", json=long_updates, headers=headers)
+    assert updates.status_code == 422
     assert client.post("/v1/admin/challenges", json={"url": ""}, headers=headers).status_code == 422

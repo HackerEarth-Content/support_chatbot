@@ -10,10 +10,11 @@ snapshot rollback. Each takes effect on the next message, with no deploy.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
 
 import structlog
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +22,6 @@ from core.orm import (
     AdminAction,
     BlockedArticle,
     KnowledgeBaseSnapshot,
-    Persona,
     PinnedNotice,
     ServiceMode,
     ServiceModeSetting,
@@ -30,27 +30,23 @@ from core.orm import (
 logger = structlog.get_logger(__name__)
 
 
-async def active_notices(session: AsyncSession, persona: Persona) -> list[str]:
+async def active_notices(session: AsyncSession) -> list[str]:
     rows = await session.execute(
         select(PinnedNotice.body, PinnedNotice.scope_category_path)
-        .where(
-            PinnedNotice.expires_at > datetime.now(UTC),
-            or_(PinnedNotice.scope_persona.is_(None), PinnedNotice.scope_persona == persona),
-        )
+        .where(PinnedNotice.expires_at > datetime.now(UTC))
         .order_by(PinnedNotice.created_at)
     )
     return [f"[{path}] {body}" if path else body for body, path in rows]
 
 
-async def active_banners(session: AsyncSession, persona: Persona) -> list[PinnedNotice]:
-    """Notices to show this audience at the top of the chat, newest first."""
+async def active_banners(session: AsyncSession) -> list[PinnedNotice]:
+    """Notices to show at the top of the chat, newest first."""
     return list(
         await session.scalars(
             select(PinnedNotice)
             .where(
                 PinnedNotice.show_banner,
                 PinnedNotice.expires_at > datetime.now(UTC),
-                or_(PinnedNotice.scope_persona.is_(None), PinnedNotice.scope_persona == persona),
             )
             .order_by(PinnedNotice.created_at.desc(), PinnedNotice.id.desc())
         )
@@ -146,9 +142,37 @@ def record_action(
 
 
 async def list_actions(
-    session: AsyncSession, *, before_id: int | None = None, limit: int = 50
+    session: AsyncSession, *, before_id: int | None = None, limit: int = 50, day: date | None = None
 ) -> list[AdminAction]:
     query = select(AdminAction).order_by(AdminAction.id.desc()).limit(limit)
     if before_id is not None:
         query = query.where(AdminAction.id < before_id)
+    if day is not None:  # a UTC day
+        start = datetime.combine(day, time.min, UTC)
+        query = query.where(
+            AdminAction.created_at >= start, AdminAction.created_at < start + timedelta(days=1)
+        )
+    return list(await session.scalars(query))
+
+
+async def action_counts(session: AsyncSession) -> list[dict[str, Any]]:
+    """Changes per UTC day, action and person over the last two years, newest day first."""
+    day = func.date(func.timezone("UTC", AdminAction.created_at))
+    rows = await session.execute(
+        select(day.label("day"), AdminAction.action, AdminAction.actor_email, func.count())
+        .where(AdminAction.created_at >= func.now() - timedelta(days=731))
+        .group_by(day, AdminAction.action, AdminAction.actor_email)
+        .order_by(day.desc())
+    )
+    return [{"day": d, "action": a, "actor_email": e, "count": n} for d, a, e, n in rows]
+
+
+async def mode_history(session: AsyncSession, limit: int = 20) -> list[AdminAction]:
+    """Who changed the service mode or a switch, newest first."""
+    query = (
+        select(AdminAction)
+        .where(AdminAction.action.in_(("mode_set", "switch_set")))
+        .order_by(AdminAction.id.desc())
+        .limit(limit)
+    )
     return list(await session.scalars(query))

@@ -3,9 +3,9 @@ and the verdict an agent gives a reply.
 
 A reply joins the queue when it went badly by a measurable signal: the user's thumbs down, a
 withheld or ungrounded answer, "not covered", an uncited answer, a failure, or a block. It leaves
-the "open" view once someone records a verdict (TurnReview). Transcripts exist for customers only;
-candidates' replies show their metadata alone. Nobody has to work through it: services/issues.py
-raises the few things that need a person.
+the "open" view once someone records a verdict (TurnReview). Once a transcript is purged, a reply
+shows its metadata alone. Nobody has to work through it: services/issues.py raises the few things
+that need a person.
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ REASONS_SQL = """array_remove(ARRAY[
 
 _QUEUE_SQL = f"""
     WITH candidates AS (
-        SELECT turns.id, turns.conversation_id, turns.created_at, turns.persona,
-               turns.tenant_id, turns.topic, turns.outcome, turns.flags,
+        SELECT turns.id, turns.conversation_id, turns.created_at, turns.topic,
+               turns.outcome, turns.flags,
                turns.first_text_ms, turns.cost_usd, turns.cited_article_ids,
                feedback.comment_redacted AS comment,
                {REASONS_SQL} AS reasons
@@ -49,14 +49,16 @@ _QUEUE_SQL = f"""
         LEFT JOIN feedback ON feedback.turn_id = turns.id AND feedback.kind = 'answer'
         WHERE turns.created_at >= :since AND turns.status <> 'running'
     )
-    SELECT candidates.*, turn_reviews.verdict, turn_reviews.note,
+    SELECT candidates.*,
+           EXISTS (SELECT 1 FROM messages
+                   WHERE messages.conversation_id = candidates.conversation_id) AS has_transcript,
+           turn_reviews.verdict, turn_reviews.note,
            turn_reviews.reviewer_email, turn_reviews.reviewed_at
     FROM candidates
     LEFT JOIN turn_reviews ON turn_reviews.turn_id = candidates.id
     WHERE cardinality(candidates.reasons) > 0
       AND (CAST(:reason AS text) IS NULL OR CAST(:reason AS text) = ANY (candidates.reasons))
       AND (CAST(:topic AS text) IS NULL OR candidates.topic = CAST(:topic AS text))
-      AND (CAST(:persona AS text) IS NULL OR candidates.persona = CAST(:persona AS text))
       AND (CAST(:state AS text) = 'all'
            OR (CAST(:state AS text) = 'open' AND turn_reviews.turn_id IS NULL)
            OR (CAST(:state AS text) = 'reviewed' AND turn_reviews.turn_id IS NOT NULL))
@@ -119,7 +121,6 @@ async def review_queue(
     state: ReviewState = "open",
     reason: str | None = None,
     topic: str | None = None,
-    persona: str | None = None,
     cursor: str | None = None,
     limit: int = 50,
 ) -> dict[str, Any]:
@@ -129,7 +130,6 @@ async def review_queue(
         "since": since,
         "reason": reason,
         "topic": topic,
-        "persona": persona,
         "state": state,
         "before_at": before_at,
         "before_id": before_id,
@@ -142,8 +142,6 @@ async def review_queue(
             "turn_id": row["id"],
             "conversation_id": row["conversation_id"],
             "created_at": row["created_at"],
-            "persona": row["persona"],
-            "tenant_id": row["tenant_id"],
             "topic": row["topic"],
             "outcome": row["outcome"],
             "flags": row["flags"],
@@ -152,7 +150,7 @@ async def review_queue(
             "first_text_ms": row["first_text_ms"],
             "cost_usd": _plain(row["cost_usd"]),
             "cited_article_ids": row["cited_article_ids"],
-            "has_transcript": row["persona"] != "community",
+            "has_transcript": row["has_transcript"],
             "review": _review(
                 row["verdict"], row["note"], row["reviewer_email"], row["reviewed_at"]
             ),
@@ -169,7 +167,7 @@ async def review_queue(
 
 
 async def conversation_detail(session: AsyncSession, conversation_id: UUID) -> dict | None:
-    """Everything stored about one conversation: redacted transcript (customers only), every
+    """Everything stored about one conversation: redacted transcript, every
     reply's metadata and verdict, and the user's feedback."""
     conversation = await session.get(Conversation, conversation_id)
     if conversation is None:
@@ -192,9 +190,6 @@ async def conversation_detail(session: AsyncSession, conversation_id: UUID) -> d
     )
     return {
         "id": conversation.id,
-        "persona": conversation.persona,
-        "channel": conversation.channel,
-        "tenant_id": conversation.tenant_id,
         "started_at": conversation.started_at,
         "ended_at": conversation.ended_at,
         "outcome": conversation.outcome,

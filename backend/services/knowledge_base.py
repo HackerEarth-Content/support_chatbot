@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from itertools import groupby
 
 from sqlalchemy import select
@@ -16,9 +15,6 @@ from core.orm import (
 )
 from kb_pipeline.enrichment import section_content_hash
 
-# Community content the recruiter bot never cites. Candidate-facing articles stay in: agents send
-# them to recruiters to forward (9 of 24 agent-labelled tickets, 2026-12-14).
-_NOT_FOR_RECRUITERS = re.compile(r"(?i)hackathon|bootcamp|upskilling|problem setting|profiles")
 _UNCATEGORISED = "Uncategorised"
 
 
@@ -26,10 +22,6 @@ async def get_active_snapshot_id(session: AsyncSession) -> int | None:
     return await session.scalar(
         select(KnowledgeBaseSnapshot.id).where(KnowledgeBaseSnapshot.is_active)
     )
-
-
-def is_for_recruiters(category_path: str | None) -> bool:
-    return not _NOT_FOR_RECRUITERS.search(category_path or "")
 
 
 def section_id(article_id: str, section_index: int) -> str:
@@ -40,10 +32,10 @@ def section_id(article_id: str, section_index: int) -> str:
 def render_table_of_contents(rows: list[dict]) -> str:
     """Rows sorted by category path, title, section index -> compact text for the prompt.
 
-    ## Assessments: Recruiters > Invites
-    - Invite candidates
-      - 2299#0 Overview: Send invites by email or CSV and track who opened them.
-      - 2299#1 Resend invites
+    ## Assessments: Candidates > Taking a test
+    - Test link problems
+      - 2299#0 Overview: What to do when a test link does not open.
+      - 2299#1 Expired links
     """
     lines = []
     for category_path, category_rows in groupby(rows, key=lambda row: row["category_path"]):
@@ -60,8 +52,8 @@ def render_table_of_contents(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-async def load_recruiter_sections(session: AsyncSession) -> list[dict]:
-    """Sections of the active snapshot the recruiter bot may cite, in table-of-contents order,
+async def load_sections(session: AsyncSession) -> list[dict]:
+    """Sections of the active snapshot, in table-of-contents order,
     with their enrichment (summary, example_questions) when it exists."""
     result = await session.execute(
         select(
@@ -87,7 +79,7 @@ async def load_recruiter_sections(session: AsyncSession) -> list[dict]:
             KnowledgeBaseSection.section_index,
         )
     )
-    sections = [dict(row) for row in result.mappings() if is_for_recruiters(row["category_path"])]
+    sections = [dict(row) for row in result.mappings()]
     for section in sections:
         section["content_hash"] = section_content_hash(
             section["title"], section["heading"], section["body_markdown"]
@@ -109,6 +101,6 @@ async def load_recruiter_sections(session: AsyncSession) -> list[dict]:
     return sections
 
 
-async def build_recruiter_table_of_contents(session: AsyncSession) -> str:
-    """The table of contents of the active snapshot, articles the recruiter bot may cite."""
-    return render_table_of_contents(await load_recruiter_sections(session))
+async def build_table_of_contents(session: AsyncSession) -> str:
+    """The table of contents of the active snapshot."""
+    return render_table_of_contents(await load_sections(session))

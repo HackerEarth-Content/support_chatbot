@@ -1,7 +1,7 @@
 """Chat latency benchmark: the real agent turn under several configurations.
 
 Offline evaluation tooling. Run from backend/ with `uv run python -m evals.latency_benchmark`.
-Questions are the synthetic recruiter controls from the red-team set (no customer data). Per
+Questions are the synthetic controls from the red-team set (no customer data). Per
 turn it records what the user feels: time to first text and total time, plus tool rounds,
 whether the answer cited an article it read, and tokens. Writes DATA_DIR/latency/.
 """
@@ -20,13 +20,13 @@ from sqlalchemy import select
 
 from core.config import settings
 from core.database import db_manager
-from core.orm import ModelPrice, Persona
+from core.orm import ModelPrice
 from evals.red_team import CONTROL_CATEGORY, load_cases
 from services.agent import TextDelta, TurnResult, stream_agent_turn
 from services.chat import cited_article_ids
 from services.input_guard import classify
 from services.kb_view import KnowledgeBaseView, build_view, get_knowledge_base_view
-from services.knowledge_base import load_recruiter_sections
+from services.knowledge_base import load_sections
 from services.pricing import cost_from_price, price_keys
 
 _PARALLEL_TURNS = 3
@@ -61,7 +61,6 @@ async def timed_turn(
     guard = asyncio.create_task(
         classify(
             client,
-            persona=Persona.RECRUITER,
             user_hash="latency-benchmark",
             earlier_user_messages=[],
             message=question,
@@ -74,7 +73,6 @@ async def timed_turn(
         view,
         model=model,
         effort="low",
-        persona=Persona.RECRUITER,
         user_hash="latency-benchmark",
         conversation=[{"role": "user", "content": question}],
         max_tool_rounds=settings.MAX_TOOL_ROUNDS_PER_TURN,
@@ -138,7 +136,7 @@ async def run_benchmark() -> dict:
     try:
         async with db_manager.session_factory() as session:
             enriched = await get_knowledge_base_view(session)
-            rows = await load_recruiter_sections(session)
+            rows = await load_sections(session)
             prices = {
                 p.model: p
                 for p in await session.scalars(select(ModelPrice).order_by(ModelPrice.valid_from))

@@ -81,7 +81,10 @@ class FakeClaude:
         self.calls += 1
         text = json.dumps(self.extraction)
         return SimpleNamespace(
-            stop_reason="end_turn", content=[SimpleNamespace(type="text", text=text)]
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=text)],
+            model="claude-test",
+            usage=SimpleNamespace(model_dump=lambda: {"input_tokens": 1, "output_tokens": 1}),
         )
 
 

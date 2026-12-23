@@ -9,6 +9,7 @@ and prizes as they were.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time as monotonic_time
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ from challenge_pipeline.fetching import (
     fetch_page,
     is_hackerearth,
     link_key,
+    new_http_client,
     resolve_url,
 )
 from core.orm import (
@@ -157,7 +159,9 @@ async def submit_url(
             await _add_aliases(session, known.id, urls, actor)
             return SubmitOutcome("alias_added", known.id, known.title)
 
-    built = build_version(await extract(client, page.page_text), page.page_text, feed_event)
+    built = build_version(
+        await extract(client, page.page_text, session_factory), page.page_text, feed_event
+    )
     now = datetime.now(UTC)
     try:
         async with session_factory() as session, session.begin():
@@ -414,7 +418,9 @@ async def _refresh_claimed(
 
     feed = await _feed_events(http_client)
     feed_event = next((event for event in feed if event.url == challenge.feed_url), None)
-    built = build_version(await extract(client, page.page_text), page.page_text, feed_event)
+    built = build_version(
+        await extract(client, page.page_text, session_factory), page.page_text, feed_event
+    )
 
     async with session_factory() as session, session.begin():
         published = await _published(session, challenge.id)
@@ -605,6 +611,40 @@ async def run_scheduled(
 # --- Events on hackerearth.com not yet tracked --------------------------------------------------
 
 _feed_cache: tuple[float, list[dict]] | None = None
+_feed_refresh: asyncio.Task | None = None
+
+
+async def _load_feed(http_client: httpx.AsyncClient) -> list[dict]:
+    global _feed_cache
+
+    async def entry(event: FeedEvent) -> dict:
+        try:
+            final_url = await resolve_url(http_client, event.url)
+        except FetchError:
+            final_url = event.url  # already a key
+        return {
+            "title": event.title,
+            "url": event.url,
+            "final_url": final_url,
+            "status": event.status,
+            "starts_at": event.starts_at,
+            "ends_at": event.ends_at,
+        }
+
+    events = list(await asyncio.gather(*map(entry, await _feed_events(http_client))))
+    # The feed being down gives an empty list: keep what we had rather than show nothing.
+    if not events and _feed_cache:
+        events = _feed_cache[1]
+    _feed_cache = (monotonic_time.monotonic(), events)
+    return events
+
+
+async def _reload_feed() -> None:
+    try:
+        async with new_http_client() as http_client:
+            await _load_feed(http_client)
+    except Exception:
+        logger.warning("challenge_feed_reload_failed", exc_info=True)
 
 
 async def untracked_feed_events(
@@ -612,30 +652,20 @@ async def untracked_feed_events(
 ) -> list[dict]:
     """Live and upcoming events from the feed, each marked with the challenge tracking it.
 
-    shortcut: cached per process for 10 minutes (each entry costs one redirect lookup); move to
-    a shared cache if the console runs on several replicas and the list must agree.
+    Only the remote list is cached; "tracked" is read from the database every time. A list
+    older than 10 minutes is still returned at once and reloaded behind the request.
+
+    shortcut: cached per process; move to a shared cache if the console runs on several
+    replicas and the list must agree.
     """
-    global _feed_cache
-    if _feed_cache and monotonic_time.monotonic() - _feed_cache[0] < _FEED_CACHE_SECONDS:
-        events = _feed_cache[1]
+    global _feed_refresh
+    if _feed_cache is None:
+        events = await _load_feed(http_client)
     else:
-        events = []
-        for event in await _feed_events(http_client):
-            try:
-                final_url = await resolve_url(http_client, event.url)
-            except FetchError:
-                final_url = event.url  # already a key
-            events.append(
-                {
-                    "title": event.title,
-                    "url": event.url,
-                    "final_url": final_url,
-                    "status": event.status,
-                    "starts_at": event.starts_at,
-                    "ends_at": event.ends_at,
-                }
-            )
-        _feed_cache = (monotonic_time.monotonic(), events)
+        loaded_at, events = _feed_cache
+        stale = monotonic_time.monotonic() - loaded_at >= _FEED_CACHE_SECONDS
+        if stale and (_feed_refresh is None or _feed_refresh.done()):
+            _feed_refresh = asyncio.create_task(_reload_feed(), name="challenge-feed")
     async with session_factory() as session:
         known = dict(
             (
@@ -655,6 +685,6 @@ async def untracked_feed_events(
 
 
 def forget_feed_cache() -> None:
-    """After adding a challenge, so the list shows it as tracked straight away."""
+    """Drop the cached feed list, so the next read fetches it again."""
     global _feed_cache
     _feed_cache = None

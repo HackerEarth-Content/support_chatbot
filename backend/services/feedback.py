@@ -4,7 +4,7 @@ conversation. This is the only source of the resolved rate; nothing is inferred.
 A reply's thumbs are an upsert (the latest wins). "Did this solve your issue?" is answered once
 per conversation: the first answer stands and closes the chat, so one candidate gives one
 review per chat.
-Comments are kept, redacted, for customers only: candidates' text is never stored.
+Comments are kept redacted.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ async def rate_answer(
     helpful: bool,
     comment: str | None,
 ) -> None:
-    comment_redacted = (await aredact(comment))[:1000] if comment and caller.is_customer else None
+    comment_redacted = (await aredact(comment))[:1000] if comment else None
     statement = insert(Feedback).values(
         conversation_id=conversation_id,
         turn_id=turn_id,

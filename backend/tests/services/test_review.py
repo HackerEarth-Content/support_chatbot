@@ -9,28 +9,25 @@ from sqlalchemy import delete, select
 from core.auth import Caller
 from core.orm import (
     AdminAction,
-    Channel,
     Conversation,
     Feedback,
+    LlmCall,
     Message,
-    Persona,
     ReviewVerdict,
     Turn,
+    TurnStatus,
 )
 from services import ops, review
-from services.insights import build_overview
+from services.insights import build_overview, cached_overview, model_spend
 
-_CUSTOMER = Caller("b" * 64, Persona.RECRUITER, Channel.PLATFORM, "acme")
-_CANDIDATE = Caller("c" * 64, Persona.COMMUNITY, Channel.COMMUNITY_PAGE, None)
+_CALLER = Caller("b" * 64)
+_CANDIDATE = Caller("c" * 64)
 _SINCE = datetime.now(UTC) - timedelta(days=1)
 
 
 async def _turn(session, caller, outcome, *, flags=(), ago_minutes=0, conversation=None):
     if conversation is None:
         conversation = Conversation(
-            persona=caller.persona,
-            channel=caller.channel,
-            tenant_id=caller.tenant_id,
             user_hash=caller.user_hash,
             prompt_version="test",
         )
@@ -40,8 +37,6 @@ async def _turn(session, caller, outcome, *, flags=(), ago_minutes=0, conversati
         conversation_id=conversation.id,
         user_hash=caller.user_hash,
         status="completed",
-        persona=caller.persona,
-        tenant_id=caller.tenant_id,
         topic="invites",
         outcome=outcome,
         flags=list(flags),
@@ -63,8 +58,8 @@ async def empty(session_factory):
 
 async def test_queue_lists_only_replies_with_a_reason_and_hides_reviewed_ones(empty):
     async with empty() as session, session.begin():
-        await _turn(session, _CUSTOMER, "answered_cited")  # fine: not in the queue
-        _, withheld = await _turn(session, _CUSTOMER, "withheld", flags=["ungrounded"])
+        await _turn(session, _CALLER, "answered_cited")  # fine: not in the queue
+        _, withheld = await _turn(session, _CALLER, "withheld", flags=["ungrounded"])
         conversation, rated = await _turn(session, _CANDIDATE, "answered_cited")
         session.add(
             Feedback(conversation_id=conversation.id, turn_id=rated.id, kind="answer", rating=-1)
@@ -103,7 +98,7 @@ async def test_queue_lists_only_replies_with_a_reason_and_hides_reviewed_ones(em
 async def test_queue_pages_newest_first_without_gaps_or_repeats(empty):
     async with empty() as session, session.begin():
         turns = [
-            (await _turn(session, _CUSTOMER, "not_covered", ago_minutes=minutes))[1].id
+            (await _turn(session, _CALLER, "not_covered", ago_minutes=minutes))[1].id
             for minutes in range(5)
         ]
         seen, cursor = [], None
@@ -120,7 +115,7 @@ async def test_queue_pages_newest_first_without_gaps_or_repeats(empty):
 
 async def test_conversation_detail_and_unknown_reply(empty):
     async with empty() as session, session.begin():
-        conversation, turn = await _turn(session, _CUSTOMER, "answered_cited")
+        conversation, turn = await _turn(session, _CALLER, "answered_cited")
         session.add(Message(conversation_id=conversation.id, role="user", text_redacted="hi"))
         await session.flush()
         detail = await review.conversation_detail(session, conversation.id)
@@ -134,8 +129,8 @@ async def test_conversation_detail_and_unknown_reply(empty):
 
 async def test_overview_counts_the_period_and_compares_with_the_one_before(empty):
     async with empty() as session, session.begin():
-        conversation, _ = await _turn(session, _CUSTOMER, "answered_cited")
-        await _turn(session, _CUSTOMER, "error", conversation=conversation)
+        conversation, _ = await _turn(session, _CALLER, "answered_cited")
+        await _turn(session, _CALLER, "error", conversation=conversation)
         await _turn(session, _CANDIDATE, "answered_cited", ago_minutes=60 * 24 * 10)  # earlier
         session.add(Feedback(conversation_id=conversation.id, kind="resolved", rating=1))
         await session.flush()
@@ -151,10 +146,57 @@ async def test_overview_counts_the_period_and_compares_with_the_one_before(empty
     assert report["now"]["running_turns"] == 0
 
 
+async def test_a_record_left_running_is_not_a_reply_in_progress(empty):
+    async with empty() as session, session.begin():
+        _, turn = await _turn(session, _CALLER, "answered_cited", ago_minutes=16)
+        turn.status = TurnStatus.RUNNING
+        await session.flush()
+
+        report = await build_overview(session, days=7)
+    assert report["now"]["running_turns"] == 0
+
+
+async def test_every_call_has_one_use_and_both_pages_report_the_same_spend(empty):
+    async with empty() as session, session.begin():
+        _, turn = await _turn(session, _CALLER, "answered_cited")
+        calls = (
+            (turn.id, "agent", "chat", "small"),
+            (turn.id, "agent", "chat", "large"),
+            (None, "judge", "question-analysis-1", "large"),
+            (None, "enrichment", "event-page", "large"),
+            (None, "enrichment", "help-article", "large"),
+        )
+        for turn_id, purpose, version, model in calls:
+            session.add(
+                LlmCall(
+                    turn_id=turn_id,
+                    purpose=purpose,
+                    model=model,
+                    prompt_version=version,
+                    input_tokens=1,
+                    output_tokens=1,
+                    cost_usd=Decimal("0.01"),
+                    latency_ms=1,
+                )
+            )
+        await session.flush()
+
+        overview = await cached_overview(session, days=7)
+        page = await model_spend(session, days=7)
+    assert overview["spend"]["total_usd"] == page["total_usd"] == pytest.approx(0.05)
+    by_use = {row["use"]: 0 for row in page["rows"]}
+    for row in page["rows"]:
+        by_use[row["use"]] += row["cost_usd"]
+    assert by_use == pytest.approx(
+        {"replies": 0.02, "analysis": 0.01, "event_pages": 0.01, "help_articles": 0.01}
+    )
+    assert page["replies"] == 1 and page["reply_usd"] == pytest.approx(0.02)
+
+
 async def test_overview_groups_every_conversation_by_how_it_ended(empty):
     async def chat(session, user, *turns, rating=None, ticket=None):
         """turns: (outcome, minutes ago, topic, flags)"""
-        caller = Caller(user * 64, Persona.COMMUNITY, Channel.COMMUNITY_PAGE, None)
+        caller = Caller(user * 64)
         conversation = None
         for outcome, ago, topic, flags in turns:
             conversation, turn = await _turn(

@@ -106,6 +106,23 @@ EDITABLE: dict[str, Spec] = {
     ),
 }
 
+# On/off switches on the Controls page: name -> (label, what switching it off does). On by default.
+SWITCHES: dict[str, tuple[str, str]] = {
+    "SCREENSHOTS_ENABLED": (
+        "Screenshots",
+        "Candidates can't attach a screenshot; they are asked to describe the problem.",
+    ),
+    "HANDOFF_ENABLED": (
+        "Handoff to support",
+        "The chat stops offering to send a ticket and points to HackerEarth support instead.",
+    ),
+    "DAILY_EVENT_SYNC_ENABLED": (
+        "Daily event sync",
+        "Events listed on hackerearth.com are no longer added each day. "
+        "Tracked ones still refresh.",
+    ),
+}
+
 _overrides: dict[str, float | int] = {}
 _loaded_at: float | None = None
 
@@ -117,6 +134,38 @@ class InvalidSettingError(ValueError):
 def get(name: str) -> Any:
     """The value in force: the override this process last read, else the env default."""
     return _overrides.get(name, getattr(settings, name))
+
+
+def enabled(name: str) -> bool:
+    return bool(_overrides.get(name, 1))
+
+
+async def list_switches(session: AsyncSession) -> list[dict[str, Any]]:
+    rows = {row.key: row for row in (await session.scalars(select(RuntimeSetting))).all()}
+    return [
+        {
+            "name": name,
+            "label": label,
+            "help": help_text,
+            "enabled": bool(rows[name].value) if name in rows else True,
+            "updated_by": rows[name].updated_by if name in rows else None,
+        }
+        for name, (label, help_text) in SWITCHES.items()
+    ]
+
+
+async def set_switch(session: AsyncSession, name: str, on: bool, actor: str) -> None:
+    """KeyError: no such switch."""
+    if name not in SWITCHES:
+        raise KeyError(name)
+    values = {"value": int(on), "updated_by": actor}
+    await session.execute(
+        insert(RuntimeSetting)
+        .values(key=name, **values)
+        .on_conflict_do_update(
+            index_elements=[RuntimeSetting.key], set_={**values, "updated_at": func.now()}
+        )
+    )
 
 
 def forget() -> None:
@@ -131,7 +180,7 @@ async def refresh(session: AsyncSession) -> None:
     if _loaded_at is not None and now - _loaded_at <= _CACHE_SECONDS:
         return
     rows = (await session.scalars(select(RuntimeSetting))).all()
-    _overrides = {row.key: row.value for row in rows if row.key in EDITABLE}
+    _overrides = {r.key: r.value for r in rows if r.key in EDITABLE or r.key in SWITCHES}
     _loaded_at = now
 
 

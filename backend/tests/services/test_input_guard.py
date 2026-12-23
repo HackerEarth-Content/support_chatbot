@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.orm import Persona
 from services import input_guard
 
 _VERDICT = {"category": "ok", "pii_shared": False, "high_risk_topic": False, "topic": "invites"}
@@ -40,7 +39,6 @@ async def test_one_slow_try_is_retried(monkeypatch, slow_tries, category, tries)
     client = _Haiku(slow_tries)
     verdict = await input_guard.classify(
         client,
-        persona=Persona.RECRUITER,
         user_hash="h",
         earlier_user_messages=[],
         message="How do I cancel an invite?",

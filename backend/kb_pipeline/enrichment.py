@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 
 import structlog
 from anthropic import AsyncAnthropic
@@ -23,8 +24,10 @@ from core.orm import (
     KnowledgeBaseSection,
     KnowledgeBaseSectionEnrichment,
     KnowledgeBaseSnapshot,
+    LlmCallPurpose,
 )
 from kb_pipeline.pipeline import SessionFactory
+from services.pricing import record_call
 
 logger = structlog.get_logger(__name__)
 
@@ -63,8 +66,11 @@ def section_content_hash(title: str, heading: str, body_markdown: str) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-async def enrich_section(client: AsyncAnthropic, section: dict) -> dict | None:
+async def enrich_section(
+    client: AsyncAnthropic, section: dict, session_factory=None
+) -> dict | None:
     """{"summary", "example_questions"}, or None if Claude declined."""
+    started = time.monotonic()
     response = await client.messages.create(
         model=ENRICHMENT_MODEL,
         max_tokens=4096,
@@ -81,6 +87,10 @@ async def enrich_section(client: AsyncAnthropic, section: dict) -> dict | None:
         ],
         output_config={"effort": "low", "format": _OUTPUT_FORMAT},
     )
+    if session_factory:
+        await record_call(
+            session_factory, response, LlmCallPurpose.ENRICHMENT, "help-article", started
+        )
     if response.stop_reason == "refusal":
         return None
     text = next(block.text for block in response.content if block.type == "text")
@@ -141,7 +151,7 @@ async def enrich_pending_sections(
 
     async def enrich(section: dict) -> tuple[dict, dict | None]:
         async with limit:
-            return section, await enrich_section(client, section)
+            return section, await enrich_section(client, section, session_factory)
 
     for finished in asyncio.as_completed([enrich(section) for section in pending]):
         try:

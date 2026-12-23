@@ -1,18 +1,17 @@
-"""Server-sent event transport for chat turns, resumable for customers.
+"""Server-sent event transport for chat turns, resumable.
 
 Pattern taken from HERA's streaming service: the reply runs as its own task, decoupled from
 the HTTP request, and every event gets a sequence number sent as the SSE `id`.
 - The producer publishes each event to an in-memory broadcast (live listeners on this replica)
-  and, for customers only, to `turn_events` in small batches.
+  and to `turn_events` in small batches.
 - A listener sends `Last-Event-ID` (or ?after=) to resume: from memory when the turn runs on
   this replica, otherwise from `turn_events`, woken by a Postgres NOTIFY sent with each batch
   (with a slow poll as a safety net).
-- Customers' replies keep running if the connection drops, so the answer is still stored and
-  can be resumed. Community replies are cancelled on disconnect: nothing to resume, and an
-  abandoned request should not keep spending.
+- Replies keep running if the connection drops, so the answer is still stored and can be
+  resumed.
 - A comment line every HEARTBEAT_SECONDS keeps proxies from closing a quiet stream.
 
-Events: metadata {conversation_id, turn_id, resumable} first, then status / text / sources /
+Events: metadata {conversation_id, turn_id} first, then status / text / sources /
 done from chat.run_turn, or error {message} if the turn fails unexpectedly.
 """
 
@@ -111,8 +110,6 @@ def start_turn_stream(
     turn_id: UUID,
     conversation_id: UUID,
     events: AsyncIterator[tuple[str, Any]],
-    *,
-    resumable: bool,
 ) -> _Broadcast:
     """Runs the turn in its own task and returns the broadcast to follow."""
     broadcast = _Broadcast()
@@ -138,23 +135,18 @@ def start_turn_stream(
             if event == "text" and first_text_ms is None:
                 first_text_ms = round((time.monotonic() - started) * 1000)
             seq = await broadcast.publish(event, data)
-            if resumable:
-                pending.append({"turn_id": turn_id, "seq": seq, "event": event, "data": data})
-                if (
-                    event != "text"
-                    or len(pending) >= _FLUSH_EVERY_EVENTS
-                    or time.monotonic() - last_flush > _FLUSH_EVERY_SECONDS
-                ):
-                    await flush()
+            pending.append({"turn_id": turn_id, "seq": seq, "event": event, "data": data})
+            if (
+                event != "text"
+                or len(pending) >= _FLUSH_EVERY_EVENTS
+                or time.monotonic() - last_flush > _FLUSH_EVERY_SECONDS
+            ):
+                await flush()
 
         try:
             await emit(
                 "metadata",
-                {
-                    "conversation_id": str(conversation_id),
-                    "turn_id": str(turn_id),
-                    "resumable": resumable,
-                },
+                {"conversation_id": str(conversation_id), "turn_id": str(turn_id)},
             )
             async for event, data in events:
                 await emit(event, data)
@@ -196,8 +188,6 @@ async def follow_turn(
     session_factory: async_sessionmaker[AsyncSession],
     turn_id: UUID,
     after: int = 0,
-    *,
-    cancel_on_disconnect: bool = False,
 ) -> AsyncIterator[str]:
     """SSE text for a turn from sequence `after` onwards; ends when the turn has finished."""
     broadcast = _LIVE.get(turn_id)
@@ -205,12 +195,8 @@ async def follow_turn(
         async for chunk in _follow_stored(session_factory, turn_id, after):
             yield chunk
         return
-    try:
-        async for chunk in broadcast.follow(after):
-            yield chunk
-    finally:
-        if cancel_on_disconnect and not broadcast.done and broadcast.task:
-            broadcast.task.cancel()  # the listener left: stop spending on a reply nobody reads
+    async for chunk in broadcast.follow(after):
+        yield chunk
 
 
 async def _follow_stored(

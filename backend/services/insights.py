@@ -10,24 +10,27 @@ Each query takes :since and returns rows ready to serialise; GET /v1/admin/insig
 
 from __future__ import annotations
 
+import time
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import func, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.orm import OverviewSummary
 
 # Questions that need no help-centre answer; left out of answer and weakness rates.
 _EXCLUDED_TOPICS = "('greeting_meta')"
 _MIN_TURNS_FOR_RANKING = 5  # a topic needs this many turns before it is ranked as weak
 
 QUERIES: dict[str, str] = {
-    # Most asked topics, split by audience.
+    # Most asked topics.
     "most_asked_topics": """
         SELECT coalesce(topic, 'unknown') AS topic,
                count(*) AS turns,
-               count(*) FILTER (WHERE persona = 'community') AS candidate_turns,
-               count(*) FILTER (WHERE persona <> 'community') AS customer_turns,
                round(100.0 * count(*) / sum(count(*)) OVER (), 1) AS share_pct
         FROM turns
         WHERE created_at >= :since
@@ -166,26 +169,18 @@ QUERIES: dict[str, str] = {
         GROUP BY 1
         ORDER BY 1
     """,
-    # Customers only (candidates have no company): who uses the assistant, and what it costs.
-    "usage_by_company": """
-        SELECT tenant_id,
-               count(DISTINCT conversation_id) AS conversations,
-               count(*) AS turns,
-               round(sum(cost_usd), 4) AS cost_usd,
-               round(100.0 * avg((outcome = 'not_covered')::int), 1) AS not_covered_pct
-        FROM turns
-        WHERE created_at >= :since AND tenant_id IS NOT NULL
-        GROUP BY 1
-        ORDER BY cost_usd DESC NULLS LAST
-        LIMIT 100
-    """,
 }
 
 
-async def build_insights(session: AsyncSession, days: int) -> dict[str, Any]:
+async def build_insights(
+    session: AsyncSession, days: int, only: Collection[str] | None = None
+) -> dict[str, Any]:
+    """`only` names the queries to run; all of them without it."""
     since = datetime.now(UTC) - timedelta(days=days)
     report: dict[str, Any] = {"days": days, "since": since.isoformat()}
     for name, sql in QUERIES.items():
+        if only and name not in only:
+            continue
         rows = (await session.execute(text(sql), {"since": since})).mappings().all()
         report[name] = [
             {
@@ -225,7 +220,6 @@ _PERIOD_SQL = """
         (SELECT count(*) FROM period_conversations WHERE handoff_ticket_id IS NOT NULL)
             AS handoffs,
         count(*) AS turns,
-        count(*) FILTER (WHERE persona = 'community') AS candidate_turns,
         round(100.0 * count(*) FILTER (WHERE outcome = 'answered_cited')
               / nullif(count(*) FILTER (WHERE coalesce(topic, '') <> 'greeting_meta'), 0), 1)
             AS answered_pct,
@@ -294,13 +288,59 @@ _ENDINGS_SQL = f"""
 """
 
 _NOW_SQL = """
-    SELECT count(*) FILTER (WHERE status = 'running') AS running_turns,
+    SELECT count(*) FILTER (WHERE status = 'running'
+                              AND created_at >= now() - interval '15 minutes') AS running_turns,
            count(*) FILTER (WHERE created_at >= now() - interval '1 hour') AS turns_last_hour,
            count(*) FILTER (WHERE created_at >= now() - interval '1 hour'
-                              AND outcome IN ('degraded', 'error')) AS failed_last_hour
+                              AND outcome IN ('degraded', 'error')) AS failed_last_hour,
+           (SELECT count(*) FROM handoffs
+            WHERE status = 'failed' AND offered_at >= now() - interval '1 day')
+               AS failed_tickets_last_day
     FROM turns
     WHERE created_at >= now() - interval '1 day'
 """
+
+
+# The one definition of model spend: the overview and the Platform AI cost page both read it from
+# here. Every call has exactly one use, so the uses add up to the total.
+_SPEND_SQL = """
+    SELECT created_at::date::text AS day,
+           CASE WHEN prompt_version = 'event-page' THEN 'event_pages'
+                WHEN purpose = 'enrichment' THEN 'help_articles'
+                WHEN prompt_version LIKE 'question-analysis%' THEN 'analysis'
+                ELSE 'replies' END AS use,
+           -- what inside a reply the call was for (only meaningful when use is 'replies')
+           CASE WHEN purpose = 'input_guard' THEN 'question_check'
+                WHEN purpose = 'grounding_check' THEN 'fact_check'
+                WHEN prompt_version LIKE 'handoff-summary%' THEN 'ticket_draft'
+                WHEN prompt_version NOT LIKE 'chat-%' THEN 'history_summary'
+                WHEN stop_reason = 'tool_use' THEN 'finding'
+                ELSE 'writing' END AS step,
+           model, count(*) AS calls, sum(cost_usd)::float AS cost_usd
+    FROM llm_calls
+    WHERE created_at >= :start AND created_at < :end
+    GROUP BY 1, 2, 3, 4
+    ORDER BY 1, 2, 3, 4
+"""
+# A reply counts once, however many models it used.
+_REPLY_SPEND_SQL = """
+    SELECT count(DISTINCT turn_id) AS replies, coalesce(sum(cost_usd), 0)::float AS reply_usd
+    FROM llm_calls
+    WHERE turn_id IS NOT NULL AND created_at >= :start AND created_at < :end
+"""
+
+
+async def model_spend(session: AsyncSession, days: int) -> dict[str, Any]:
+    """What the model calls of the last `days` cost. Whole UTC days, today included, so the
+    daily chart adds up to the total."""
+    end = datetime.now(UTC)
+    start = end.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+    window = {"start": start, "end": end}
+    rows = [dict(row) for row in (await session.execute(text(_SPEND_SQL), window)).mappings()]
+    replies = await session.execute(text(_REPLY_SPEND_SQL), window)
+    return {"total_usd": sum(row["cost_usd"] for row in rows), "rows": rows} | dict(
+        replies.mappings().one()
+    )
 
 
 async def live_counts(session: AsyncSession) -> dict[str, Any]:
@@ -318,6 +358,50 @@ def _with_rates(row: dict[str, Any]) -> dict[str, Any]:
         round(period["cost_usd"] / period["resolved"], 4) if period["resolved"] else None
     )
     return period
+
+
+_OVERVIEW_SECONDS = 10.0
+STORED_DAYS = (30, 90)
+_TOO_OLD = timedelta(hours=1)
+_overviews: dict[int, tuple[float, dict[str, Any]]] = {}
+
+
+def forget_overviews() -> None:
+    _overviews.clear()
+
+
+async def cached_overview(session: AsyncSession, days: int) -> dict[str, Any]:
+    """The long periods come from the stored summary; the rest are shared by every open console
+    for a few seconds. The live counters are always current."""
+    if days in STORED_DAYS:
+        row = await session.get(OverviewSummary, days)
+        if row is None or datetime.now(UTC) - row.computed_at.replace(tzinfo=UTC) > _TOO_OLD:
+            body = await refresh_summary(session, days)  # first run, or no scheduler
+            await session.commit()
+        else:
+            body = row.body
+        return body | await _live(session, days)
+    hit = _overviews.get(days)
+    if hit is None or time.monotonic() - hit[0] > _OVERVIEW_SECONDS:
+        hit = _overviews[days] = (time.monotonic(), await build_overview(session, days))
+    return hit[1] | await _live(session, days)
+
+
+async def _live(session: AsyncSession, days: int) -> dict[str, Any]:
+    """Never cached, so the spend matches the Platform AI cost page to the cent."""
+    return {"now": await live_counts(session), "spend": await model_spend(session, days)}
+
+
+async def refresh_summary(session: AsyncSession, days: int) -> dict[str, Any]:
+    """Computes and stores one long period; the caller commits."""
+    body = await build_overview(session, days)
+    values = {"body": body, "computed_at": func.now()}
+    await session.execute(
+        insert(OverviewSummary)
+        .values(days=days, **values)
+        .on_conflict_do_update(index_elements=[OverviewSummary.days], set_=values)
+    )
+    return body
 
 
 async def build_overview(session: AsyncSession, days: int) -> dict[str, Any]:

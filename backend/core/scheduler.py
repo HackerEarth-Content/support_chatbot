@@ -20,6 +20,7 @@ from core.database import db_manager
 from core.orm import SyncRunStatus
 from kb_pipeline import pipeline as kb_pipeline
 from kb_pipeline.enrichment import enrich_pending_sections
+from services import insights, runtime_settings
 from services.alerts import alert_severe_security_events, alert_spend
 from services.issues import alert_new_issues, scan
 from services.question_analysis import analyse_if_due
@@ -106,6 +107,11 @@ async def _challenges_once() -> None:
         logger.warning("challenge_refresh_skipped", reason="ANTHROPIC_API_KEY not set")
         return
     try:
+        async with db_manager.session_factory() as session:
+            await runtime_settings.refresh(session)
+        if not runtime_settings.enabled("DAILY_EVENT_SYNC_ENABLED"):
+            logger.info("challenge_sync_skipped", reason="switched off")
+            return
         async with (
             AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY) as client,
             challenge_fetching.new_http_client() as http_client,
@@ -137,6 +143,16 @@ async def _challenge_sync_once() -> None:
         logger.exception("challenge_sync_failed")
         return
     logger.info("challenge_sync_complete", **stats)
+
+
+async def _overview_summaries_once() -> None:
+    """Never raises: a request computes a missing or stale summary itself."""
+    try:
+        for days in insights.STORED_DAYS:
+            async with db_manager.session_factory() as session, session.begin():
+                await insights.refresh_summary(session, days)
+    except Exception:
+        logger.exception("overview_summaries_failed")
 
 
 def start_scheduler() -> AsyncIOScheduler:
@@ -182,6 +198,14 @@ def start_scheduler() -> AsyncIOScheduler:
         IntervalTrigger(hours=24),
         id="challenge_sync",
         next_run_time=datetime.now(UTC),  # also on startup; tracked events are skipped
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _overview_summaries_once,
+        IntervalTrigger(minutes=5),
+        id="overview_summaries",
+        next_run_time=datetime.now(UTC),
         max_instances=1,
         coalesce=True,
     )

@@ -25,6 +25,7 @@ os.environ["DATABASE_URL"] = _postgres.get_connection_url()
 from core.config import settings  # noqa: E402
 from core.database import to_psycopg_url  # noqa: E402
 from core.orm import KnowledgeBaseSnapshot  # noqa: E402
+from services import insights  # noqa: E402
 
 
 def _migrate_test_database() -> None:
@@ -56,3 +57,9 @@ async def session_factory():
         finally:
             await transaction.rollback()
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def fresh_overview_cache():
+    """The overview is cached for a few seconds; a test must not see another test's numbers."""
+    insights.forget_overviews()

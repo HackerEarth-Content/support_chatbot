@@ -14,13 +14,13 @@ calls and no message text.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from core.orm import Issue, IssueReason
+from core.orm import Handoff, HandoffStatus, Issue, IssueReason
 from services import runtime_settings
 from services.alerts import Sender, send_alert
 from services.review import REASONS_SQL
@@ -28,6 +28,16 @@ from services.review import REASONS_SQL
 QUIET_DAYS = 3
 _EXAMPLES = 3
 _MAX_LISTED = 10
+
+# Repeated problems are flagged only when the bot reached no answer. A candidate who asked for a
+# person, or for something only staff can do, is a rule handoff, not a gap in what the bot knows.
+_NO_ANSWER_SQL = """
+    reason IN ('withheld', 'not_covered', 'uncited', 'failed')
+    AND NOT coalesce(
+        turns.flags && ARRAY['handoff:asked_for_human', 'handoff:action_request']::text[], false
+    )
+"""
+_SUPPORT_DAYS = 7
 
 _UPSERT_SQL = """
     ON CONFLICT (key) WHERE closed_at IS NULL DO UPDATE
@@ -37,22 +47,27 @@ _UPSERT_SQL = """
 """
 
 # A prompt leak is a severity-1 security event, which services/alerts.py already sends.
+# Replayed test tickets are stored under a zero-padded ticket number, never a real identity hash.
+_NOT_A_TEST = "turns.user_hash NOT LIKE repeat('0', 40) || '%'"
+
 _SINGLE_SQL = f"""
     WITH found AS (
         SELECT 'self_harm' AS reason, conversation_id, topic, created_at
         FROM turns
         WHERE created_at >= now() - interval '1 day' AND 'guard:self_harm' = ANY (flags)
+          AND {_NOT_A_TEST}
         UNION ALL
         SELECT 'canary_leak', conversation_id, topic, created_at
         FROM turns
         WHERE created_at >= now() - interval '1 day' AND 'canary_leak' = ANY (flags)
+          AND {_NOT_A_TEST}
         UNION ALL
         SELECT 'high_stakes', turns.conversation_id, turns.topic, feedback.created_at
         FROM feedback
         JOIN turns ON turns.id = feedback.turn_id
         WHERE feedback.kind = 'answer' AND feedback.rating = -1
           AND feedback.created_at >= now() - interval '1 day'
-          AND 'high_risk' = ANY (turns.flags)
+          AND 'high_risk' = ANY (turns.flags) AND {_NOT_A_TEST}
     )
     INSERT INTO issues
         (key, reason, topic, conversation_id, users, replies, last_seen_at, alerted_at)
@@ -79,12 +94,13 @@ _MANY_SQL = f"""
         LEFT JOIN feedback ON feedback.turn_id = turns.id AND feedback.kind = 'answer'
         CROSS JOIN LATERAL unnest({REASONS_SQL}) AS reason
         WHERE turns.created_at >= now() - interval '8 days' AND turns.status <> 'running'
+          AND {_NO_ANSWER_SQL} AND {_NOT_A_TEST}
         UNION ALL
         SELECT user_hash, created_at, 'surge', topic
         FROM turns
         WHERE created_at >= now() - interval '8 days'
           AND topic NOT IN ('greeting_meta', 'other')
-          AND outcome <> 'blocked'
+          AND outcome <> 'blocked' AND {_NOT_A_TEST}
           AND EXISTS (SELECT 1 FROM turns WHERE created_at < now() - interval '7 days')
     ),
     keyed AS (
@@ -116,12 +132,14 @@ _MANY_SQL = f"""
     {_UPSERT_SQL}
 """
 
-# Recent conversations behind a many-users issue, customers first (they have a transcript).
+# Recent conversations behind a many-users issue, ones that still have a transcript first.
 _EXAMPLES_SQL = f"""
     SELECT conversation_id
     FROM (
         SELECT turns.conversation_id, max(turns.created_at) AS at,
-               bool_or(turns.persona <> 'community') AS has_transcript
+               bool_or(EXISTS (SELECT 1 FROM messages
+                              WHERE messages.conversation_id = turns.conversation_id))
+                   AS has_transcript
         FROM turns
         LEFT JOIN feedback ON feedback.turn_id = turns.id AND feedback.kind = 'answer'
         WHERE turns.created_at BETWEEN CAST(:until AS timestamptz) - interval '1 day' AND :until
@@ -132,7 +150,7 @@ _EXAMPLES_SQL = f"""
         GROUP BY turns.conversation_id
     ) AS matching
     ORDER BY has_transcript DESC NULLS LAST, at DESC
-    LIMIT {_EXAMPLES}
+    LIMIT :limit
 """
 
 _WHAT = {
@@ -223,7 +241,12 @@ async def open_issues(session: AsyncSession) -> list[dict[str, Any]]:
     for issue in issues.all():
         examples = [issue.conversation_id]
         if issue.conversation_id is None:
-            params = {"until": issue.last_seen_at, "topic": issue.topic, "reason": issue.reason}
+            params = {
+                "until": issue.last_seen_at,
+                "topic": issue.topic,
+                "reason": issue.reason,
+                "limit": _EXAMPLES,
+            }
             examples = (await session.scalars(text(_EXAMPLES_SQL), params)).all()
         result.append(
             {
@@ -249,3 +272,57 @@ async def close_issue(session: AsyncSession, issue_id: int, actor: str) -> str |
         .values(closed_at=func.now(), closed_by=actor)
         .returning(Issue.key)
     )
+
+
+async def raised_to_support(session: AsyncSession) -> list[dict[str, Any]]:
+    """Topics with tickets from many conversations in the last week, most tickets first."""
+    await runtime_settings.refresh(session)
+    conversations = func.count(Handoff.conversation_id.distinct())
+    rows = await session.execute(
+        select(
+            Handoff.topic,
+            conversations.label("tickets"),
+            func.max(Handoff.ticket_created_at).label("last_at"),
+            func.array_agg(Handoff.conversation_id).label("conversations"),
+        )
+        .where(
+            Handoff.status == HandoffStatus.TICKET_CREATED,
+            Handoff.offered_at >= func.now() - timedelta(days=_SUPPORT_DAYS),
+        )
+        .group_by(Handoff.topic)
+        .having(conversations >= runtime_settings.get("ISSUE_MIN_USERS"))
+        .order_by(conversations.desc())
+    )
+    return [
+        {
+            "topic": row.topic,
+            "tickets": row.tickets,
+            "last_at": row.last_at,
+            "examples": row.conversations[-_EXAMPLES:],
+        }
+        for row in rows
+    ]
+
+
+_SUGGESTION_QUESTIONS_SQL = """
+    SELECT text_redacted FROM messages
+    WHERE role = 'user' AND conversation_id = ANY (:ids)
+    ORDER BY created_at DESC
+    LIMIT 40
+"""
+
+
+async def questions_behind(session: AsyncSession, issue_id: int) -> list[str] | None:
+    """Redacted questions from the conversations behind a repeated issue; None when there is no
+    such open issue."""
+    issue = await session.get(Issue, issue_id)
+    if issue is None or issue.closed_at is not None or issue.conversation_id is not None:
+        return None
+    params = {
+        "until": issue.last_seen_at,
+        "topic": issue.topic,
+        "reason": issue.reason,
+        "limit": 20,
+    }
+    ids = (await session.scalars(text(_EXAMPLES_SQL), params)).all()
+    return list(await session.scalars(text(_SUGGESTION_QUESTIONS_SQL), {"ids": list(ids)}))

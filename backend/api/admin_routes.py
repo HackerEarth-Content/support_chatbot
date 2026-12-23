@@ -6,8 +6,9 @@ current).
 Every change also needs `X-Admin-Actor: <staff email>` and is written to the audit log
 (admin_actions) in the same transaction as the change.
 
-POST /v1/admin/erasures  {"user_id": "<platform user id, the chat token's sub>"}
-  Deletes everything stored for that user (services/erasure.py) and returns the counts.
+POST /v1/admin/erasures  {"conversation_id": "<uuid>"}
+  Deletes everything stored for the session that had that conversation (services/erasure.py)
+  and returns the counts.
 """
 
 from __future__ import annotations
@@ -15,11 +16,12 @@ from __future__ import annotations
 import asyncio
 import secrets
 import time
-from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import structlog
+from anthropic import AsyncAnthropic
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import (
@@ -33,20 +35,27 @@ from pydantic import (
 )
 from sqlalchemy import func, select
 
-from core.auth import identity_hash
 from core.config import settings
 from core.database import db_manager
 from core.orm import (
     AdminAction,
     BlockedArticle,
+    Challenge,
+    ChallengeCheckResult,
+    ChallengeState,
+    Conversation,
+    Handoff,
+    HandoffStatus,
     KnowledgeBaseSnapshot,
-    Persona,
     PinnedNotice,
     ReviewVerdict,
     ServiceMode,
     ServiceModeSetting,
+    SyncRun,
+    SyncRunStatus,
 )
 from services import (
+    background,
     handoff,
     issues,
     ops,
@@ -56,7 +65,7 @@ from services import (
     service_mode,
 )
 from services.erasure import erase_user
-from services.insights import build_insights, build_overview, live_counts
+from services.insights import QUERIES, build_insights, cached_overview, live_counts, model_spend
 from services.turn_stream import format_event
 
 logger = structlog.get_logger(__name__)
@@ -95,16 +104,20 @@ Actor = Annotated[str, Depends(admin_actor)]
 
 
 class ErasureRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=256)
+    conversation_id: UUID
 
 
 @router.post("/erasures", dependencies=[Depends(require_admin)])
 async def erase(body: ErasureRequest, actor: Actor) -> dict[str, int]:
-    user_hash = identity_hash(f"user:{body.user_id}", settings.IDENTITY_HASH_KEY)
+    async with db_manager.session_factory() as session:
+        conversation = await session.get(Conversation, body.conversation_id)
+    if conversation is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found")
+    user_hash = conversation.user_hash
     deleted = await erase_user(db_manager.session_factory, user_hash)
     logger.info("user_data_erased", **deleted)  # counts only: the log must not re-identify them
     async with db_manager.session_factory() as session, session.begin():
-        ops.record_action(session, actor, "user_erased", details=deleted)  # no user id
+        ops.record_action(session, actor, "user_erased", details=deleted)  # counts only
     return deleted
 
 
@@ -112,17 +125,65 @@ async def erase(body: ErasureRequest, actor: Actor) -> dict[str, int]:
 async def overview(days: Annotated[int, Query(ge=1, le=365)] = 7) -> dict:
     """Headline numbers for the period and the one before it, the live state and today's mode."""
     async with db_manager.session_factory() as session:
-        report = await build_overview(session, days)
+        report = await cached_overview(session, days)
         report["mode"] = _mode_body(await service_mode.read_state(session))
         return report
 
 
+@router.get("/health", dependencies=[Depends(require_admin)])
+async def system_health() -> dict:
+    """What runs without anyone watching: the help-centre sync, event page checks, tickets."""
+    week_ago = datetime.now(UTC) - timedelta(days=7)
+    async with db_manager.session_factory() as session:
+        sync = await session.scalar(
+            select(SyncRun)
+            .where(SyncRun.job_name == "kb_sync", SyncRun.status != SyncRunStatus.RUNNING)
+            .order_by(SyncRun.id.desc())
+            .limit(1)
+        )
+        failed_pages = await session.execute(
+            select(Challenge.id, Challenge.title).where(
+                Challenge.state != ChallengeState.ARCHIVED,
+                Challenge.last_check_result == ChallengeCheckResult.FAILED,
+            )
+        )
+        counts = dict(
+            (
+                await session.execute(
+                    select(Handoff.status, func.count())
+                    .where(Handoff.offered_at >= week_ago)
+                    .group_by(Handoff.status)
+                )
+            ).all()
+        )
+        return {
+            "sync": sync and {"status": sync.status, "finished_at": sync.finished_at},
+            "failed_pages": [{"id": i, "title": title} for i, title in failed_pages],
+            "tickets": {
+                "connected": bool(settings.HUBSPOT_TICKETS_KEY),
+                "enabled": runtime_settings.enabled("HANDOFF_ENABLED"),
+                "sent": counts.get(HandoffStatus.TICKET_CREATED, 0),
+                "failed": counts.get(HandoffStatus.FAILED, 0),
+            },
+        }
+
+
+@router.get("/costs", dependencies=[Depends(require_admin)])
+async def costs(days: Annotated[int, Query(ge=1, le=365)] = 7) -> dict:
+    """Model spend: the total, its parts, and each day by use and model."""
+    async with db_manager.session_factory() as session:
+        return await model_spend(session, days)
+
+
 @router.get("/insights", dependencies=[Depends(require_admin)])
-async def insights(days: Annotated[int, Query(ge=1, le=365)] = 30) -> dict:
+async def insights(
+    days: Annotated[int, Query(ge=1, le=365)] = 30,
+    only: Annotated[list[str] | None, Query(max_length=len(QUERIES))] = None,
+) -> dict:
     """Query analytics: most asked topics, outcomes and resolved rate per topic, most cited
     articles, weakest topics, documentation gaps, cost and latency per topic."""
     async with db_manager.session_factory() as session:
-        return await build_insights(session, days)
+        return await build_insights(session, days, only)
 
 
 class ModeRequest(BaseModel):
@@ -166,7 +227,6 @@ _MAX_BANNER_CHARACTERS = 200  # it sits above the chat on a phone
 
 class NoticeIn(BaseModel):
     body: str = Field(min_length=1, max_length=1000)
-    scope_persona: Persona | None = None  # None: everyone
     scope_category_path: str | None = Field(default=None, max_length=300)
     show_banner: bool = False  # also show the text to users at the top of the chat
     owner_email: EmailStr
@@ -201,12 +261,11 @@ async def create_notice(body: NoticeIn, actor: Actor) -> dict:
             "notice_pinned",
             str(notice.id),
             {
-                "scope_persona": body.scope_persona,
                 "show_banner": body.show_banner,
                 "expires_at": body.expires_at.isoformat(),
             },
         )
-    logger.warning("notice_pinned", notice_id=notice.id, scope=body.scope_persona)
+    logger.warning("notice_pinned", notice_id=notice.id)
     return {"id": notice.id}
 
 
@@ -217,7 +276,6 @@ async def get_notices() -> list[dict]:
             {
                 "id": n.id,
                 "body": n.body,
-                "scope_persona": n.scope_persona,
                 "scope_category_path": n.scope_category_path,
                 "show_banner": n.show_banner,
                 "owner_email": n.owner_email,
@@ -347,23 +405,74 @@ async def get_handoffs(days: Annotated[int, Query(ge=1, le=365)] = 30) -> dict:
 
 @router.get("/question-analysis", dependencies=[Depends(require_admin)])
 async def get_question_analysis() -> dict | None:
-    """The latest analysis of customer questions, or null before the first one."""
+    """The latest analysis of questions, or null before the first one."""
     async with db_manager.session_factory() as session:
         return await question_analysis.latest(session)
 
 
 @router.post("/question-analysis", dependencies=[Depends(require_admin)])
-async def run_question_analysis(request: Request, actor: Actor) -> dict:
-    """Analyses the last week's questions now (one model call) and returns the result."""
-    if request.app.state.anthropic is None:
+async def run_question_analysis(request: Request, actor: Actor) -> Any:
+    """Analyses the last week's questions now (one model call) and returns the result, or 202
+    {job_id} to poll at /jobs."""
+    client = _model_client(request)
+
+    async def work() -> dict | None:
+        try:
+            await question_analysis.analyse(db_manager.session_factory, client)
+        except question_analysis.AnalysisUnavailableError as error:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from None
+        async with db_manager.session_factory() as session, session.begin():
+            ops.record_action(session, actor, "questions_analysed")
+            return await question_analysis.latest(session)
+
+    return await background.run("admin", work, key="analysis")
+
+
+def _model_client(request: Request) -> AsyncAnthropic:
+    client = getattr(request.app.state, "anthropic", None)
+    if client is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No model key configured")
-    try:
-        await question_analysis.analyse(db_manager.session_factory, request.app.state.anthropic)
-    except question_analysis.AnalysisUnavailableError as error:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from None
+    return client
+
+
+@router.get("/jobs/{job_id}", dependencies=[Depends(require_admin)])
+async def get_job(job_id: str) -> Any:
+    """The answer of a slow request, once it is ready (202 until then)."""
+    return await background.poll("admin", job_id)
+
+
+# --- Feature switches and their history (services/runtime_settings.py) ---------------------------
+
+
+class SwitchIn(BaseModel):
+    enabled: bool
+
+
+async def _controls() -> dict:
+    async with db_manager.session_factory() as session:
+        return {
+            "switches": await runtime_settings.list_switches(session),
+            "history": [_action_out(row) for row in await ops.mode_history(session)],
+        }
+
+
+@router.get("/controls", dependencies=[Depends(require_admin)])
+async def get_controls() -> dict:
+    """The feature switches, and who last changed the mode or a switch."""
+    return await _controls()
+
+
+@router.put("/controls/switches/{name}", dependencies=[Depends(require_admin)])
+async def put_switch(name: str, body: SwitchIn, actor: Actor) -> dict:
+    """Takes effect on every replica within ~10 s."""
+    if name not in runtime_settings.SWITCHES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such switch")
     async with db_manager.session_factory() as session, session.begin():
-        ops.record_action(session, actor, "questions_analysed")
-        return await question_analysis.latest(session)
+        await runtime_settings.set_switch(session, name, body.enabled, actor)
+        ops.record_action(session, actor, "switch_set", name, {"enabled": body.enabled})
+    runtime_settings.forget()
+    logger.warning("switch_set", name=name, enabled=body.enabled)
+    return await _controls()
 
 
 # --- Issues (services/issues.py) ------------------------------------------------------------------
@@ -374,6 +483,37 @@ async def get_issues() -> list[dict]:
     """What needs a person now: risky conversations, and problems many users hit at once."""
     async with db_manager.session_factory() as session:
         return await issues.open_issues(session)
+
+
+@router.get("/issues/support", dependencies=[Depends(require_admin)])
+async def get_raised_to_support() -> list[dict]:
+    """Topics candidates keep raising to support."""
+    async with db_manager.session_factory() as session:
+        return await issues.raised_to_support(session)
+
+
+@router.post("/issues/{issue_id}/suggestion", dependencies=[Depends(require_admin)])
+async def suggest_article(issue_id: int, request: Request, actor: Actor) -> Any:
+    """A help-centre article outline for the questions behind an issue, for a person to copy.
+    Nothing is published. 202 {job_id} while the model writes it."""
+    client = _model_client(request)
+    async with db_manager.session_factory() as session:
+        questions = await issues.questions_behind(session, issue_id)
+    if questions is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such open issue")
+
+    async def work() -> dict:
+        try:
+            suggestion = await question_analysis.suggest_article(
+                db_manager.session_factory, client, questions
+            )
+        except question_analysis.AnalysisUnavailableError as error:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from None
+        async with db_manager.session_factory() as session, session.begin():
+            ops.record_action(session, actor, "article_suggested", str(issue_id))
+        return suggestion
+
+    return await background.run("admin", work, key=("suggestion", issue_id))
 
 
 @router.post(
@@ -399,7 +539,6 @@ async def get_review_queue(
     state: Literal["open", "reviewed", "all"] = "open",
     reason: Annotated[str | None, Query(pattern="^(" + "|".join(review.REASONS) + ")$")] = None,
     topic: Annotated[str | None, Query(max_length=24)] = None,
-    persona: Persona | None = None,
     cursor: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict:
@@ -412,7 +551,6 @@ async def get_review_queue(
                 state=state,
                 reason=reason,
                 topic=topic,
-                persona=persona,
                 cursor=cursor,
                 limit=limit,
             )
@@ -422,7 +560,7 @@ async def get_review_queue(
 
 @router.get("/conversations/{conversation_id}", dependencies=[Depends(require_admin)])
 async def get_conversation(conversation_id: UUID) -> dict:
-    """One conversation: redacted transcript (customers only), replies, verdicts, feedback."""
+    """One conversation: redacted transcript, replies, verdicts, feedback."""
     async with db_manager.session_factory() as session:
         detail = await review.conversation_detail(session, conversation_id)
     if detail is None:
@@ -465,22 +603,31 @@ async def reopen_turn(turn_id: UUID, actor: Actor) -> None:
 async def get_audit_log(
     before_id: Annotated[int | None, Query(ge=1)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    day: date | None = None,
 ) -> dict:
     """Every change made through this API, newest first; page with `before_id`."""
     async with db_manager.session_factory() as session:
-        rows = await ops.list_actions(session, before_id=before_id, limit=limit)
-    items = [
-        {
-            "id": r.id,
-            "actor_email": r.actor_email,
-            "action": r.action,
-            "target": r.target,
-            "details": r.details,
-            "created_at": r.created_at,
-        }
-        for r in rows
-    ]
+        rows = await ops.list_actions(session, before_id=before_id, limit=limit, day=day)
+    items = [_action_out(row) for row in rows]
     return {"items": items, "next_before_id": items[-1]["id"] if len(items) == limit else None}
+
+
+def _action_out(row: AdminAction) -> dict:
+    return {
+        "id": row.id,
+        "actor_email": row.actor_email,
+        "action": row.action,
+        "target": row.target,
+        "details": row.details,
+        "created_at": row.created_at,
+    }
+
+
+@router.get("/audit-log/summary", dependencies=[Depends(require_admin)])
+async def get_audit_summary() -> list[dict]:
+    """Counts per day, action and person, for the month, week and day drill-down."""
+    async with db_manager.session_factory() as session:
+        return await ops.action_counts(session)
 
 
 # --- Live settings (services/runtime_settings.py) ------------------------------------------------

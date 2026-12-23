@@ -1,4 +1,4 @@
-"""Tests for the knowledge-base read model: recruiter scope and table of contents."""
+"""Tests for the knowledge-base read model: table of contents."""
 
 from core.orm import (
     KnowledgeBaseArticle,
@@ -8,17 +8,9 @@ from core.orm import (
 )
 from kb_pipeline.enrichment import section_content_hash
 from services.knowledge_base import (
-    build_recruiter_table_of_contents,
-    is_for_recruiters,
+    build_table_of_contents,
     render_table_of_contents,
 )
-
-
-def test_is_for_recruiters_keeps_candidate_articles_and_excludes_community():
-    assert is_for_recruiters("Assessments: Recruiters > Invites")
-    assert is_for_recruiters("Frequently Asked Questions (FAQs) > General")
-    assert is_for_recruiters("Frequently Asked Questions (FAQs) > Assessments: Candidates")
-    assert not is_for_recruiters("Hackathons and Hiring Challenges")
 
 
 def test_render_table_of_contents_groups_by_category_then_article():
@@ -53,7 +45,7 @@ def test_render_table_of_contents_groups_by_category_then_article():
     )
 
 
-async def test_build_recruiter_table_of_contents_reads_active_snapshot_only(session_factory):
+async def test_table_of_contents_reads_active_snapshot_only(session_factory):
     async with session_factory() as session, session.begin():
         active = KnowledgeBaseSnapshot(
             content_hash="a", category_count=0, article_count=2, is_active=True
@@ -62,9 +54,9 @@ async def test_build_recruiter_table_of_contents_reads_active_snapshot_only(sess
         session.add_all([active, old])
         await session.flush()
         for snapshot, article_id, path in [
-            (active, "1", "Assessments: Recruiters"),
+            (active, "1", "Assessments: Candidates"),
             (active, "2", "Hackathons and Hiring Challenges"),
-            (old, "3", "Assessments: Recruiters"),
+            (old, "3", "Assessments: Candidates"),
         ]:
             session.add(
                 KnowledgeBaseArticle(
@@ -98,8 +90,10 @@ async def test_build_recruiter_table_of_contents_reads_active_snapshot_only(sess
         )
 
     async with session_factory() as session:
-        table_of_contents = await build_recruiter_table_of_contents(session)
+        table_of_contents = await build_table_of_contents(session)
 
+    # hackathon articles are candidate articles: nothing is filtered out by category
     assert table_of_contents == (
-        "## Assessments: Recruiters\n- Article 1\n  - 1#0 Overview: Explains article one."
+        "## Assessments: Candidates\n- Article 1\n  - 1#0 Overview: Explains article one.\n"
+        "## Hackathons and Hiring Challenges\n- Article 2\n  - 2#0 Overview"
     )

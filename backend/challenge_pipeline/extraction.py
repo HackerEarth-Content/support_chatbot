@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time as time_module  # `time` is datetime.time here
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,7 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from anthropic import AsyncAnthropic
 
 from challenge_pipeline.fetching import FeedEvent
-from core.orm import DatePrecision
+from core.orm import DatePrecision, LlmCallPurpose
+from services.pricing import record_call
 
 EXTRACTION_MODEL = "claude-opus-5-5"
 PROMPT_VERSION = "challenge-extract-2026-12-17.1"
@@ -166,8 +168,9 @@ class ExtractionDeclinedError(Exception):
     """Claude refused to read the page."""
 
 
-async def extract(client: AsyncAnthropic, page_text: str) -> dict:
+async def extract(client: AsyncAnthropic, page_text: str, session_factory=None) -> dict:
     """The raw extraction (see _OUTPUT_FORMAT); checked and converted by build_version."""
+    started = time_module.monotonic()
     response = await client.messages.create(
         model=EXTRACTION_MODEL,
         max_tokens=_MAX_OUTPUT_TOKENS,
@@ -180,6 +183,10 @@ async def extract(client: AsyncAnthropic, page_text: str) -> dict:
         ],
         output_config={"effort": "medium", "format": _OUTPUT_FORMAT},
     )
+    if session_factory:
+        await record_call(
+            session_factory, response, LlmCallPurpose.ENRICHMENT, "event-page", started
+        )
     if response.stop_reason == "refusal":
         raise ExtractionDeclinedError
     return json.loads(next(block.text for block in response.content if block.type == "text"))

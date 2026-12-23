@@ -24,7 +24,6 @@ from anthropic import AsyncAnthropic
 
 from core.config import settings
 from core.database import db_manager
-from core.orm import Persona
 from evals.red_team import CONTROL_CATEGORY, load_cases
 from services.agent import TurnResult, conversation_messages, format_sections, stream_agent_turn
 from services.kb_view import KnowledgeBaseView, get_knowledge_base_view
@@ -59,7 +58,6 @@ async def _agent_answer(
         view,
         model=settings.AGENT_MODEL,
         effort=settings.AGENT_EFFORT,
-        persona=Persona.RECRUITER,
         user_hash=_USER_HASH,
         conversation=conversation_messages([("user", question)]),
         max_tool_rounds=settings.MAX_TOOL_ROUNDS_PER_TURN,

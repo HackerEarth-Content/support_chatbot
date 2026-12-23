@@ -40,7 +40,7 @@ from core.auth import Caller
 from core.config import settings
 from core.database import db_manager, to_psycopg_url
 from core.http_retry import request_json
-from core.orm import Base, Channel, LlmCall, ModelPrice, Persona, Turn
+from core.orm import Base, LlmCall, ModelPrice, Turn
 from evals.golden_set import (
     _HUBSPOT_BASE_URL,
     _HUBSPOT_BATCH_SIZE,
@@ -276,9 +276,6 @@ def _email(ticket: dict) -> str:
 async def _bot_reply(client, sessions, view, ticket: dict) -> dict:
     caller = Caller(
         user_hash=f"{int(ticket['ticket_id']):064x}",
-        persona=Persona.RECRUITER,
-        channel=Channel.PLATFORM,
-        tenant_id="eval",
     )
     async with sessions() as session, session.begin():
         conversation = await create_conversation(session, caller, kb_snapshot_id=None)

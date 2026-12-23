@@ -45,6 +45,7 @@ class LiveChallenge:
     # Topics changed on the page and waiting for review: the bot must not state them.
     withheld_topics: set[str] = field(default_factory=set)
     urls: set[str] = field(default_factory=set)
+    organiser_updates: str | None = None
 
 
 async def load_live_challenges(session: AsyncSession) -> list[LiveChallenge]:
@@ -96,6 +97,7 @@ async def load_live_challenges(session: AsyncSession) -> list[LiveChallenge]:
             last_check_failed=challenge.last_check_result == ChallengeCheckResult.FAILED,
             withheld_topics=withheld.get(challenge.id, set()),
             urls=urls.get(challenge.id, set()) | {challenge.canonical_url},
+            organiser_updates=challenge.organiser_updates,
         )
         for challenge, version in rows
     ]
@@ -217,7 +219,7 @@ def render_index(
             "page or https://www.hackerearth.com/challenges/ and never guess its details.\n"
             "</live_challenges>"
         )
-    lines = []
+    current, ended = [], []
     for challenge in challenges:
         status = event_status(challenge.phases, now)
         line = f"- id {challenge.id}: {challenge.title}"
@@ -228,16 +230,21 @@ def render_index(
             line += f" · next: {status.next_phase.name} {next_in}"
         if challenge.id == page_challenge_id:
             line += " · THE USER IS ON THIS EVENT'S PAGE"
-        lines.append(line)
+        (ended if status.status == "ended" else current).append(line)
+    listed = "\nRunning now or coming up:\n" + "\n".join(current or ["- none"])
+    if ended:
+        listed += (
+            "\nAlready ended. Read one only when the question is about it (results, prizes, "
+            "certificates); never list or offer it as running:\n" + "\n".join(ended)
+        )
     return (
         "\n\n<live_challenges>\nHackerEarth events with checked details. Call read_challenge "
         "before stating any detail of an event (dates, eligibility, prizes, rules). If the "
         "user is on an event's page, questions are about that event unless they name another. "
-        "Otherwise, if a question is about an event and more than one could fit, ask which "
-        "event they mean, naming the options; never mix details of two events. For an event "
-        "not listed, point to its page and never guess.\n"
-        + "\n".join(lines)
-        + "\n</live_challenges>"
+        "Asked which events are on, name only those running or coming up. If a question could "
+        "fit more than one event, ask which event they mean, naming only those unless the question "
+        "shows theirs has ended; never mix details of two events. For an event not listed, "
+        "point to its page and never guess." + listed + "\n</live_challenges>"
     )
 
 
@@ -283,6 +290,12 @@ def render_challenge(challenge: LiveChallenge, now: datetime, user_timezone: str
     if challenge.faqs and "faq" not in challenge.withheld_topics:
         lines.append("FAQ from the page:")
         lines += [f"- Q: {faq['question']} A: {faq['answer']}" for faq in challenge.faqs]
+    if challenge.organiser_updates:
+        lines.append(
+            "Updates from HackerEarth support, newer than the page. Where they differ from "
+            "anything above, including dates and phase status, these are right:\n"
+            + challenge.organiser_updates
+        )
     if challenge.last_check_failed or (
         challenge.last_checked_at and now - challenge.last_checked_at > _STALE_AFTER
     ):

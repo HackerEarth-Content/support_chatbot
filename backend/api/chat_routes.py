@@ -2,26 +2,26 @@
 
 POST /v1/conversations                            start a conversation           -> 201
 GET  /v1/conversations/banners                    notices to show above the chat
-GET  /v1/conversations/{id}/messages              transcript (customers only)
+GET  /v1/conversations/{id}/messages              transcript
 POST /v1/conversations/{id}/messages              send a message {text, screenshot?}; reply
                                                   streams as SSE
 GET  /v1/conversations/{id}/turns/{turn_id}/events
-                                                  resume a dropped reply (customers only),
+                                                  resume a dropped reply,
                                                   from the Last-Event-ID header or ?after=
 PUT  /v1/conversations/{id}/turns/{turn_id}/feedback   thumbs on a reply {rating, comment?} -> 204
 PUT  /v1/conversations/{id}/resolution            "Did this solve your issue?" {resolved}  -> 204
-POST /v1/conversations/{id}/handoff/draft         note for the support agent, to confirm
-                                                  -> {summary, email_required}
-POST /v1/conversations/{id}/handoff               HubSpot ticket from the confirmed note
-                                                  {summary, contact_email if required}
+POST /v1/conversations/{id}/handoff/form          the user opened the form    -> {test_reference}
+POST /v1/conversations/{id}/handoff               HubSpot ticket {contact_email, test_reference?,
+                                                  details?}
                                                   -> 201 {ticket_id}; again -> 200, same ticket
+GET  /v1/conversations/{id}/jobs/{job_id}         sending answers 202 {job_id} when slow; poll here
 
-SSE events (each with an `id`): metadata {conversation_id, turn_id, resumable},
+SSE events (each with an `id`): metadata {conversation_id, turn_id},
 status {tool}, text {delta}, sources [...], done {message_id, flags}, error {message};
 ": keep-alive" comments every 15 s. The widget must use a fetch-based SSE client (e.g.
 @microsoft/fetch-event-source), because native EventSource cannot POST or send a bearer token.
 
-Every route: bearer token (core/auth.py), then a rate limit (services/rate_limit.py). A
+Every route: bearer session token (POST /v1/session), then a rate limit (services/rate_limit.py). A
 conversation is visible only to the user who started it; others get 404.
 """
 
@@ -29,13 +29,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anthropic import AsyncAnthropic
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,7 +44,16 @@ from core.auth import Caller
 from core.config import settings
 from core.database import db_manager, get_session
 from core.orm import Message, Turn, TurnStatus
-from services import chat, feedback, handoff, ops, runtime_settings, screenshots, turn_stream
+from services import (
+    background,
+    chat,
+    feedback,
+    handoff,
+    ops,
+    runtime_settings,
+    screenshots,
+    turn_stream,
+)
 from services.kb_view import KnowledgeBaseView, get_knowledge_base_view
 from services.rate_limit import rate_limited
 from services.turn_stream import follow_turn, start_turn_stream
@@ -57,7 +66,6 @@ _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 class ConversationCreated(BaseModel):
     id: UUID
-    resumable: bool  # false for community users: no transcript, no resume
 
 
 class MessageIn(BaseModel):
@@ -115,11 +123,6 @@ def _require_client(request: Request) -> AsyncAnthropic:
     return client
 
 
-def _require_customer(caller: Caller) -> None:
-    if not caller.is_customer:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not available for community users")
-
-
 async def _own_conversation(session: AsyncSession, conversation_id: UUID, caller: Caller):
     conversation = await chat.get_own_conversation(session, conversation_id, caller)
     if conversation is None:
@@ -129,7 +132,7 @@ async def _own_conversation(session: AsyncSession, conversation_id: UUID, caller
 
 class AnswerFeedbackIn(BaseModel):
     rating: Literal["up", "down"]
-    comment: str | None = Field(default=None, max_length=1000)  # kept for customers only
+    comment: str | None = Field(default=None, max_length=1000)
 
 
 class ResolutionIn(BaseModel):
@@ -143,7 +146,7 @@ async def start_conversation(
     view = await _require_view(session)
     conversation = await chat.create_conversation(session, caller, view.snapshot_id)
     await session.commit()
-    return ConversationCreated(id=conversation.id, resumable=caller.is_customer)
+    return ConversationCreated(id=conversation.id)
 
 
 class BannerOut(BaseModel):
@@ -157,7 +160,7 @@ async def list_banners(
 ) -> list[BannerOut]:
     """Pinned notices the support team chose to show every user; independent of the model, so
     they also appear in search-only and off mode."""
-    notices = await ops.active_banners(session, caller.persona)
+    notices = await ops.active_banners(session)
     return [BannerOut(id=n.id, body=n.body) for n in notices]
 
 
@@ -167,7 +170,6 @@ async def list_messages(
     caller: Annotated[Caller, Depends(rate_limited("read"))],
     session: SessionDep,
 ) -> list[MessageOut]:
-    _require_customer(caller)
     await _own_conversation(session, conversation_id, caller)
     rows = await session.scalars(
         select(Message)
@@ -197,14 +199,19 @@ async def send_message(
     client = _require_client(request)
     conversation = await _own_conversation(session, conversation_id, caller)
     screenshot = None
+    await runtime_settings.refresh(session)
     if message.screenshot:
+        if not runtime_settings.enabled("SCREENSHOTS_ENABLED"):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Screenshots are switched off, please describe the problem instead",
+            )
         try:
             screenshot = await asyncio.to_thread(screenshots.decode, message.screenshot)
         except screenshots.InvalidScreenshotError as error:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
     if conversation.ended_at is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Conversation has ended")
-    await runtime_settings.refresh(session)
     if await chat.count_user_turns(session, conversation_id) >= runtime_settings.get(
         "MAX_USER_TURNS_PER_CONVERSATION"
     ):
@@ -236,10 +243,9 @@ async def send_message(
                 user_timezone=message.timezone,
                 page_url=message.page_url,
             ),
-            resumable=caller.is_customer,
         )
     return StreamingResponse(
-        follow_turn(factory, turn.id, cancel_on_disconnect=not caller.is_customer),
+        follow_turn(factory, turn.id),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )
@@ -254,7 +260,6 @@ async def resume_turn(
     last_event_id: Annotated[str | None, Header()] = None,
     after: Annotated[int | None, Query(ge=0)] = None,
 ) -> StreamingResponse:
-    _require_customer(caller)
     await _own_conversation(session, conversation_id, caller)
     turn = await session.scalar(
         select(Turn).where(Turn.id == turn_id, Turn.conversation_id == conversation_id)
@@ -311,82 +316,100 @@ async def record_resolution(
 # --- Handoff to a human (services/handoff.py) -------------------------------------------------
 
 
-class HandoffDraft(BaseModel):
-    summary: str | None  # None: the user writes their own
-    # True when the sign-in token carries no email: the form must ask where support can reply.
-    email_required: bool
+class HandoffForm(BaseModel):
+    test_reference: str  # the event the chat was about, to fill the form in; "" if unknown
 
 
 class HandoffIn(BaseModel):
-    summary: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARACTERS)  # as confirmed
-    # Only used when the token has no email; goes to the ticket, never stored here.
-    contact_email: EmailStr | None = None
+    # Where support replies. This and the fields below go to the ticket, never stored here.
+    contact_email: EmailStr
+    test_reference: str = Field("", max_length=300)  # test or event name, or test link
+    details: str = Field("", max_length=1000)
 
 
 class HandoffOut(BaseModel):
     ticket_id: str
 
 
-async def _candidate_transcript(conversation_id: UUID, caller) -> str | None:
-    """Candidates' recent turns (kept in memory only); None for customers (read from the DB)."""
-    if caller.is_customer:
-        return None
-    return handoff.community_transcript(await chat.COMMUNITY_CONTEXT.get(conversation_id))
+async def _require_handoff(session: AsyncSession) -> None:
+    await runtime_settings.refresh(session)
+    if not runtime_settings.enabled("HANDOFF_ENABLED"):
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Sending to support from the chat is off, please contact HackerEarth support",
+        )
 
 
-@router.post("/{conversation_id}/handoff/draft")
-async def draft_handoff(
+@router.post("/{conversation_id}/handoff/form", response_model=HandoffForm)
+async def open_handoff_form(
     conversation_id: UUID,
-    caller: Annotated[Caller, Depends(rate_limited("draft"))],
+    caller: Annotated[Caller, Depends(rate_limited("feedback"))],
     session: SessionDep,
-    request: Request,
-) -> HandoffDraft:
-    """A note for the support agent, for the user to check before anything is sent."""
-    client = _require_client(request)
+) -> HandoffForm:
+    """Records that the user opened the form. No model call: the note is written after Send."""
+    await _require_handoff(session)
     await _own_conversation(session, conversation_id, caller)
-    await session.close()  # the model call can take seconds; don't hold a pool connection
-    await handoff.mark_drafted(db_manager.session_factory, conversation_id, caller)
-    summary = await handoff.draft_summary(
-        db_manager.session_factory,
-        client,
-        conversation_id,
-        caller,
-        transcript=await _candidate_transcript(conversation_id, caller),
-    )
-    return HandoffDraft(summary=summary, email_required=caller.email is None)
+    await session.close()
+    factory = db_manager.session_factory
+    return HandoffForm(test_reference=await handoff.mark_drafted(factory, conversation_id, caller))
 
 
-@router.post("/{conversation_id}/handoff", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/{conversation_id}/handoff", status_code=status.HTTP_201_CREATED, response_model=HandoffOut
+)
 async def confirm_handoff(
     conversation_id: UUID,
     body: HandoffIn,
-    caller: Annotated[Caller, Depends(rate_limited("feedback"))],
+    caller: Annotated[Caller, Depends(rate_limited("draft"))],  # it calls a model
     session: SessionDep,
-    response: Response,
-) -> HandoffOut:
-    """Creates the HubSpot ticket from the confirmed note. Repeating it returns the same ticket
-    (200)."""
+    request: Request,
+) -> Any:
+    """Creates the HubSpot ticket, then adds the agent's note to it in the background.
+    Repeating it returns the same ticket (200)."""
+    client = _require_client(request)
+    await _require_handoff(session)
     await _own_conversation(session, conversation_id, caller)
     await session.close()
-    if caller.email is None and body.contact_email is None:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, "Give an email so the support team can reply"
+    factory = db_manager.session_factory
+
+    async def work() -> JSONResponse:
+        try:
+            ticket_id, created = await handoff.create_ticket(
+                factory,
+                conversation_id,
+                caller,
+                contact_email=body.contact_email,
+                test_reference=body.test_reference.strip(),
+                details=body.details.strip(),
+            )
+        except handoff.HandoffUnavailableError:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Could not reach the support team, please retry or contact HackerEarth support",
+                headers={"Retry-After": "30"},
+            ) from None
+        if created:
+            intro = handoff.ticket_intro(
+                body.contact_email, body.test_reference.strip(), body.details.strip()
+            )
+            background.spawn(
+                lambda: handoff.add_note(factory, client, conversation_id, caller, ticket_id, intro)
+            )
+        return JSONResponse(
+            {"ticket_id": ticket_id},
+            status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
-    try:
-        ticket_id, created = await handoff.create_ticket(
-            db_manager.session_factory,
-            conversation_id,
-            caller,
-            body.summary,
-            transcript=await _candidate_transcript(conversation_id, caller),
-            contact_email=body.contact_email,
-        )
-    except handoff.HandoffUnavailableError:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Could not reach the support team, please retry or contact HackerEarth support",
-            headers={"Retry-After": "30"},
-        ) from None
-    if not created:
-        response.status_code = status.HTTP_200_OK
-    return HandoffOut(ticket_id=ticket_id)
+
+    return await background.run(str(conversation_id), work, key="ticket")
+
+
+@router.get("/{conversation_id}/jobs/{job_id}")
+async def get_job(
+    conversation_id: UUID,
+    job_id: str,
+    caller: Annotated[Caller, Depends(rate_limited("read"))],
+    session: SessionDep,
+) -> Any:
+    await _own_conversation(session, conversation_id, caller)
+    await session.close()
+    return await background.poll(str(conversation_id), job_id)

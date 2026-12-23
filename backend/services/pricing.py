@@ -7,13 +7,14 @@ tokens at higher prices, such as Claude Haiku 5.5). A missing variant falls back
 
 from __future__ import annotations
 
+import time
 from decimal import Decimal
 
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.orm import ModelPrice
+from core.orm import LlmCall, ModelPrice
 
 logger = structlog.get_logger(__name__)
 _PER_MILLION = Decimal(1_000_000)
@@ -58,3 +59,25 @@ async def cost_usd(session: AsyncSession, model: str, usage: dict) -> Decimal:
             return cost_from_price(price, usage)
     logger.warning("model_price_missing", model=model)
     return Decimal(0)
+
+
+async def record_call(
+    session_factory, response, purpose: str, prompt_version: str, started: float
+) -> None:
+    """Stores the cost of one model call made outside a reply. started: time.monotonic()."""
+    usage = response.usage.model_dump()
+    async with session_factory() as session, session.begin():
+        session.add(
+            LlmCall(
+                purpose=purpose,
+                model=response.model,
+                prompt_version=prompt_version,
+                input_tokens=usage.get("input_tokens") or 0,
+                output_tokens=usage.get("output_tokens") or 0,
+                cache_read_tokens=usage.get("cache_read_input_tokens") or 0,
+                cache_write_tokens=usage.get("cache_creation_input_tokens") or 0,
+                cost_usd=await cost_usd(session, response.model, usage),
+                latency_ms=round((time.monotonic() - started) * 1000),
+                stop_reason=response.stop_reason,
+            )
+        )

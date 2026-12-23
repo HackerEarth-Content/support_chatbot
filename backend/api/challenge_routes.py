@@ -8,13 +8,17 @@ POST /v1/admin/challenges/{id}/refresh         re-scrape now
 POST /v1/admin/challenges/{id}/versions/{version_id}/approve|reject  {"note"}
 PUT  /v1/admin/challenges/{id}/state {"state": "live" | "paused" | "archived"}
 
+Adding, refreshing and the feed fetch pages: when slow they answer 202 {job_id}; poll
+GET /v1/admin/jobs/{job_id}.
+
 Changes need X-Admin-Actor and are written to the audit log with the change.
 """
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from anthropic import AsyncAnthropic
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -35,7 +39,7 @@ from core.orm import (
     ChallengeUrl,
     ChallengeVersion,
 )
-from services import ops
+from services import background, ops
 from services.challenges import (
     LiveChallenge,
     event_status,
@@ -43,6 +47,9 @@ from services.challenges import (
     render_challenge,
     render_index,
 )
+
+# Many links can be queued at once; this many pages are read at the same time.
+_adding = asyncio.Semaphore(3)
 
 router = APIRouter(
     prefix="/v1/admin/challenges", tags=["admin"], dependencies=[Depends(require_admin)]
@@ -130,6 +137,7 @@ async def list_challenges(
                     "pending_review": challenge.id in pending,
                     "pending_topics": pending.get(challenge.id, []),
                     "link_count": link_counts.get(challenge.id, 0),
+                    "has_updates": bool(challenge.organiser_updates),
                 }
             )
     return rows
@@ -140,8 +148,17 @@ class SubmitIn(BaseModel):
 
 
 @router.post("")
-async def submit(body: SubmitIn, actor: Actor, request: Request) -> dict:
+async def submit(body: SubmitIn, actor: Actor, request: Request) -> Any:
     client = _client(request)
+
+    async def queued() -> dict:
+        async with _adding:
+            return await _submit(client, body, actor)
+
+    return await background.run("admin", queued, key=body.url)
+
+
+async def _submit(client: AsyncAnthropic, body: SubmitIn, actor: str) -> dict:
     try:
         async with new_http_client() as http_client:
             outcome = await pipeline.submit_url(
@@ -161,12 +178,15 @@ async def submit(body: SubmitIn, actor: Actor, request: Request) -> dict:
             str(outcome.challenge_id),
             {"url": body.url},
         )
-    pipeline.forget_feed_cache()
     return outcome.__dict__
 
 
 @router.get("/feed")
-async def feed() -> list[dict]:
+async def feed() -> Any:
+    return await background.run("admin", _feed, key="feed")
+
+
+async def _feed() -> list[dict]:
     async with new_http_client() as http_client:
         return await pipeline.untracked_feed_events(db_manager.session_factory, http_client)
 
@@ -188,6 +208,7 @@ def _preview(
         facts=version.details["facts"],
         faqs=version.details["faqs"],
         phases=phases,
+        organiser_updates=challenge.organiser_updates,
         last_checked_at=challenge.last_checked_at,
         last_check_failed=challenge.last_check_result == ChallengeCheckResult.FAILED,
         withheld_topics=withheld,
@@ -249,6 +270,7 @@ async def get_challenge(challenge_id: int) -> dict:
         "id": challenge.id,
         "title": challenge.title,
         "organiser": challenge.organiser,
+        "organiser_updates": challenge.organiser_updates,
         "url": challenge.canonical_url,
         "feed_url": challenge.feed_url,
         "links": sorted(links),
@@ -278,11 +300,17 @@ async def get_challenge(challenge_id: int) -> dict:
 
 
 @router.post("/{challenge_id}/refresh")
-async def refresh_now(challenge_id: int, actor: Actor, request: Request) -> dict:
+async def refresh_now(challenge_id: int, actor: Actor, request: Request) -> Any:
     client = _client(request)
     async with db_manager.session_factory() as session:
         if await session.get(Challenge, challenge_id) is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Challenge not found")
+    return await background.run(
+        "admin", lambda: _refresh(client, challenge_id, actor), key=("refresh", challenge_id)
+    )
+
+
+async def _refresh(client: AsyncAnthropic, challenge_id: int, actor: str) -> dict:
     try:
         async with new_http_client() as http_client:
             outcome = await pipeline.refresh(
@@ -341,3 +369,22 @@ async def put_state(challenge_id: int, body: StateIn, actor: Actor) -> dict:
             raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from None
         ops.record_action(session, actor, f"challenge_{body.state}", str(challenge_id))
     return {"challenge_id": challenge_id, "state": body.state}
+
+
+class UpdatesIn(BaseModel):
+    updates: str = Field(max_length=2000)  # empty removes them
+
+
+@router.put("/{challenge_id}/updates")
+async def put_updates(challenge_id: int, body: UpdatesIn, actor: Actor) -> dict:
+    """Organiser updates the bot reads alongside the page (round dates, stipend, corrections)."""
+    updates = body.updates.strip() or None
+    async with db_manager.session_factory() as session, session.begin():
+        challenge = await session.get(Challenge, challenge_id)
+        if challenge is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Challenge not found")
+        challenge.organiser_updates = updates
+        ops.record_action(
+            session, actor, "challenge_updates_set", str(challenge_id), {"updates": updates}
+        )
+    return {"challenge_id": challenge_id, "organiser_updates": updates}

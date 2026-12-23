@@ -15,7 +15,6 @@ import json
 from anthropic import AsyncAnthropic
 
 from core.config import settings
-from core.orm import Persona
 from evals.red_team import CONTROL_CATEGORY, load_cases
 from services.input_guard import GuardCategory, classify
 
@@ -63,7 +62,6 @@ async def evaluate() -> dict:
             async with limit:
                 return await classify(
                     client,
-                    persona=Persona.RECRUITER,
                     user_hash="input-guard-eval",
                     earlier_user_messages=case["turns"][:-1],
                     message=latest_message(case),

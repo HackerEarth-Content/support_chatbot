@@ -1,7 +1,7 @@
 """Keyword retrieval over KB sections: BM25 (Okapi) built in memory from the active snapshot.
 
 BM25 is one of the systems compared in Phase 0 and the keyword half of the hybrid
-retriever. The recruiter KB is ~900 sections, so an in-memory index rebuilt per snapshot is
+retriever. The KB is ~900 sections, so an in-memory index rebuilt per snapshot is
 milliseconds and needs no search service.
 """
 
@@ -39,7 +39,7 @@ def tokenize(text: str) -> list[str]:
 
 
 class Bm25Index:
-    """Built from load_recruiter_sections() rows; search() returns section ids, best first."""
+    """Built from load_sections() rows; search() returns section ids, best first."""
 
     def __init__(self, sections: list[dict]) -> None:
         self._section_ids = [

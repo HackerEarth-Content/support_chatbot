@@ -30,9 +30,12 @@ class Settings(BaseSettings):
     HUBSPOT_TICKET_STAGE: str = "1"
     ANTHROPIC_API_KEY: str = ""
 
-    # Chat (api/chat_routes.py). The widget's backend signs a short-lived HS256 JWT per session
-    # with this secret; identity and persona come only from that token.
+    # Chat (api/chat_routes.py). Signs the anonymous session tokens (api/session_routes.py).
     CHAT_JWT_SECRET: str = ""
+    # Cloudflare Turnstile: the bot check before a session is issued. Required in production;
+    # unset elsewhere = no check.
+    TURNSTILE_SITE_KEY: str = ""
+    TURNSTILE_SECRET_KEY: str = ""
     # HMAC key for user and IP hashes. Never rotate casually: users would lose their history.
     IDENTITY_HASH_KEY: str = ""
     AGENT_MODEL: str = "claude-opus-5-5"  # writes the reply
@@ -54,23 +57,15 @@ class Settings(BaseSettings):
     # legal sign-off.
     MAX_REQUEST_BODY_BYTES: int = Field(default=16_384, gt=0)
     # Screenshots (services/screenshots.py). The send-message route alone accepts bodies up to
-    # MAX_MESSAGE_BODY_BYTES: a base64 image is a third larger than the file.
     MAX_MESSAGE_BODY_BYTES: int = Field(default=7_000_000, gt=0)
     SCREENSHOT_MAX_BYTES: int = Field(default=5_000_000, gt=0)
-    SCREENSHOT_RETENTION_DAYS: int = Field(default=30, gt=0)
-    SCREENSHOT_BUCKET: str = ""  # "" = local disk (development only)
-    SCREENSHOT_KMS_KEY_ID: str = ""  # "" = the bucket's default KMS key
-    SCREENSHOT_LOCAL_DIR: str = "data/screenshots"
     MAX_RUNNING_TURNS_PER_USER: int = Field(default=2, gt=0)
-    COMMUNITY_CONTEXT_TTL_MINUTES: int = Field(default=30, gt=0)
-    # Shared, non-persistent store for community context across replicas; "" = process memory.
-    REDIS_URL: str = ""
-    # Browser origins allowed to call the API (the platform app and the community page), as JSON:
+    # Browser origins allowed to call the API (the pages that host the widget), as JSON:
     # CORS_ALLOWED_ORIGINS=["https://app.example.com"]. Empty = no cross-origin access.
     CORS_ALLOWED_ORIGINS: list[str] = []
     # Replies one process runs at once; beyond this, new messages get 503 + Retry-After.
     MAX_RUNNING_TURNS_PER_PROCESS: int = Field(default=200, gt=0)
-    # On shutdown, replies still running (detached customer replies) get this long to finish.
+    # On shutdown, replies still running (detached replies) get this long to finish.
     TURN_DRAIN_SECONDS: float = Field(default=30, ge=0)
     TURN_EVENT_RETENTION_HOURS: int = Field(default=24, gt=0)
     TRANSCRIPT_RETENTION_DAYS: int = Field(default=90, gt=0)

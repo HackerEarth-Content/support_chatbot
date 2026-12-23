@@ -99,6 +99,15 @@ def test_the_index_marks_the_page_the_user_is_on_and_asks_when_unclear():
     assert "ask which event they mean" in index
 
 
+def test_an_ended_event_is_listed_apart_from_the_running_ones():
+    over = _contextcon(id=8, title="Old Hack", phases=[])
+    index = render_index([_contextcon(), over], _at("2027-03-05T00:00:00+00:00"))
+
+    current, ended = index.split("Already ended.")
+    assert "ContextCon" in ended
+    assert "Old Hack" in current  # no dates: it cannot be called over
+
+
 def test_with_no_events_the_bot_is_told_never_to_guess():
     assert "never guess" in render_index([], datetime(2026, 12, 17, tzinfo=UTC))
 
@@ -112,3 +121,13 @@ def test_the_page_hint_matches_any_spelling_of_a_tracked_link():
     assert challenge_for_page(challenges, "https://www.hackerearth.com/practice/") is None
     assert challenge_for_page(challenges, "https://evil.example/lp/challenges/contextcon") is None
     assert challenge_for_page(challenges, None) is None
+
+
+def test_organiser_updates_are_given_to_the_bot_and_said_to_win_over_the_page():
+    now = datetime.now(UTC)
+    plain = render_challenge(_contextcon(last_checked_at=now), now, None)
+    updated = render_challenge(
+        _contextcon(last_checked_at=now, organiser_updates="Round 2 opens 20 January."), now, None
+    )
+    assert "Updates from HackerEarth support" not in plain
+    assert "these are right:\nRound 2 opens 20 January." in updated

@@ -2,10 +2,9 @@
 reply. Reports status codes, time to first text and total time.
 
 Offline tooling. Run from backend/ against a running API whose CHAT_JWT_SECRET you pass in the
-environment (tokens are minted here, as the widget's backend would):
+environment (tokens are minted here, as POST /v1/session would, so no bot check is involved):
 
-    CHAT_JWT_SECRET=... uv run python -m evals.load_test --base-url http://127.0.0.1:8000 \
-        --users 40 --community-share 0.88
+    CHAT_JWT_SECRET=... uv run python -m evals.load_test --base-url http://127.0.0.1:8000 --users 40
 
 Each reply is a real Claude turn, so a run costs about $0.03 per user. Rate limits apply per
 user, so every simulated user gets its own id. Gate C: run at 2x the expected peak concurrency.
@@ -26,26 +25,19 @@ import httpx
 import jwt
 
 _QUESTIONS = (
-    "How do I cancel a test invite?",
+    "How do I register for a hiring challenge?",
     "My test link says expired, what should I do?",
-    "How do I add a teammate to my account?",
-    "Where can I see a candidate's test report?",
-    "Can I extend the test duration for one candidate?",
+    "How do I reset my password?",
+    "Where can I see my test result?",
+    "Can I join a hackathon as a team?",
     "My webcam is not detected during the test, what can I do?",
     "How does proctoring work?",
     "When will the hackathon results be announced?",
 )
 
 
-def _token(secret: str, community: bool) -> str:
-    claims = {
-        "sub": f"load-test-{uuid.uuid4()}",
-        "persona": "community" if community else "recruiter",
-        "channel": "community_page" if community else "platform",
-        "exp": int(time.time()) + 3600,
-    }
-    if not community:
-        claims["tenant_id"] = "load-test"
+def _token(secret: str) -> str:
+    claims = {"sub": f"load-test-{uuid.uuid4()}", "exp": int(time.time()) + 3600}
     return jwt.encode(claims, secret, algorithm="HS256")
 
 
@@ -87,16 +79,13 @@ def _percentile(values: list[float], share: float) -> float:
     return ordered[min(len(ordered) - 1, round(share * (len(ordered) - 1)))]
 
 
-async def run(base_url: str, users: int, community_share: float) -> dict:
+async def run(base_url: str, users: int) -> dict:
     secret = os.environ["CHAT_JWT_SECRET"]
     start = asyncio.Event()
     limits = httpx.Limits(max_connections=users + 10)
     async with httpx.AsyncClient(base_url=base_url, timeout=180, limits=limits) as client:
         tasks = [
-            asyncio.create_task(
-                _one_user(client, _token(secret, random.random() < community_share), start)
-            )
-            for _ in range(users)
+            asyncio.create_task(_one_user(client, _token(secret), start)) for _ in range(users)
         ]
         start.set()  # all users begin at the same moment
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -121,6 +110,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--users", type=int, default=20)
-    parser.add_argument("--community-share", type=float, default=0.88)
     arguments = parser.parse_args()
-    print(asyncio.run(run(arguments.base_url, arguments.users, arguments.community_share)))
+    print(asyncio.run(run(arguments.base_url, arguments.users)))

@@ -80,17 +80,6 @@ def _bigint_id() -> Mapped[int]:
 # ---------------------------------------------------------------------------------------------
 
 
-class Persona(StrEnum):
-    RECRUITER = "recruiter"
-    ADMIN = "admin"
-    COMMUNITY = "community"
-
-
-class Channel(StrEnum):
-    PLATFORM = "platform"
-    COMMUNITY_PAGE = "community_page"
-
-
 class TurnStatus(StrEnum):
     RUNNING = "running"
     COMPLETED = "completed"
@@ -177,9 +166,6 @@ class SyncRunStatus(StrEnum):
     UNCHANGED = "unchanged"
     REJECTED = "rejected"
     FAILED = "failed"
-
-
-IMAGE_MIME_TYPES = ("image/png", "image/jpeg", "image/webp")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -301,29 +287,21 @@ class SyncRun(Base):
 class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (
-        _one_of("persona", Persona),
-        _one_of("channel", Channel),
         _one_of("outcome", ConversationOutcome),
         CheckConstraint("csat BETWEEN 1 AND 5", name="csat_range"),
-        Index("ix_conversations_tenant_started", "tenant_id", "started_at"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("gen_random_uuid()"))
-    persona: Mapped[str] = mapped_column(String(16))
-    channel: Mapped[str] = mapped_column(String(16))
-    # Customer company for platform users; NULL for community visitors.
-    tenant_id: Mapped[str | None] = mapped_column(String(64))
-    # sha256 of the stable user id (or anonymous session id): links a user's conversations
-    # without storing who they are.
+    # HMAC of the anonymous session id: links a session's conversations.
     user_hash: Mapped[str] = mapped_column(_SHA256_HEX)
     started_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
     ended_at: Mapped[datetime | None]
     outcome: Mapped[str | None] = mapped_column(String(24), index=True)
-    # Customers only: a running summary of messages older than the agent's window (redacted
+    # A running summary of messages older than the agent's window (redacted
     # text, as the messages themselves), and the newest message id it covers.
     history_summary: Mapped[str | None] = mapped_column(Text)
     history_summary_upto: Mapped[int | None] = mapped_column(BigInteger)
-    # Handoff to a human (customers): the summary the customer confirmed (redacted copy) and
+    # Handoff to a human: the summary the user confirmed (redacted copy) and
     # the HubSpot ticket created from it. One ticket per conversation.
     handoff_summary: Mapped[str | None] = mapped_column(Text)
     handoff_ticket_id: Mapped[str | None] = mapped_column(String(32))
@@ -368,10 +346,9 @@ class Turn(Base):
         Index("ix_turns_user_status", "user_hash", "status"),
         _one_of("topic", Topic),
         _one_of("outcome", TurnOutcome),
-        # Analytics reads by time, by topic over time, and per company over time.
+        # Analytics reads by time, and by topic over time.
         Index("ix_turns_created_at", "created_at"),
         Index("ix_turns_topic_created_at", "topic", "created_at"),
-        Index("ix_turns_tenant_created_at", "tenant_id", "created_at"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("gen_random_uuid()"))
@@ -382,10 +359,7 @@ class Turn(Base):
     status: Mapped[str] = mapped_column(String(16), server_default=TurnStatus.RUNNING.value)
     created_at: Mapped[datetime] = _created_at()
     finished_at: Mapped[datetime | None]
-    # Analytics, for every audience (no message text): who asked, about what, how it ended.
-    persona: Mapped[str | None] = mapped_column(String(16))
-    channel: Mapped[str | None] = mapped_column(String(16))
-    tenant_id: Mapped[str | None] = mapped_column(String(64))
+    # Analytics (no message text): about what, how it ended.
     # IANA zone the widget reported; with created_at it shows which "now" the reply was given.
     user_timezone: Mapped[str | None] = mapped_column(String(64))
     topic: Mapped[str | None] = mapped_column(String(24))
@@ -399,8 +373,8 @@ class Turn(Base):
 
 
 class TurnEvent(Base):
-    """Server-sent events of a customer's turn, kept briefly so a dropped stream can resume
-    (Last-Event-ID). Never written for community users. Purged after TURN_EVENT_RETENTION_HOURS."""
+    """Server-sent events of a turn, kept briefly so a dropped stream can resume
+    (Last-Event-ID). Purged after TURN_EVENT_RETENTION_HOURS."""
 
     __tablename__ = "turn_events"
 
@@ -411,29 +385,6 @@ class TurnEvent(Base):
     event: Mapped[str] = mapped_column(String(16))
     data: Mapped[Any] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
-
-
-class Attachment(Base):
-    """User screenshots. The image itself lives in object storage under storage_key."""
-
-    __tablename__ = "attachments"
-    __table_args__ = (
-        _one_of("mime_type", IMAGE_MIME_TYPES),
-        CheckConstraint("size_bytes > 0", name="size_positive"),
-    )
-
-    id: Mapped[int] = _bigint_id()
-    message_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("messages.id", ondelete="CASCADE"), index=True
-    )
-    sha256: Mapped[str] = mapped_column(_SHA256_HEX)
-    mime_type: Mapped[str] = mapped_column(String(16))
-    size_bytes: Mapped[int]
-    width: Mapped[int]
-    height: Mapped[int]
-    storage_key: Mapped[str] = mapped_column(Text)
-    delete_after: Mapped[datetime] = mapped_column(index=True)
-    created_at: Mapped[datetime] = _created_at()
 
 
 class RateLimitWindow(Base):
@@ -610,12 +561,9 @@ class PinnedNotice(Base):
     """Urgent guidance added to the prompt until it expires (e.g. an ongoing incident)."""
 
     __tablename__ = "pinned_notices"
-    __table_args__ = (_one_of("scope_persona", Persona),)
 
     id: Mapped[int] = _bigint_id()
     body: Mapped[str] = mapped_column(Text)
-    # NULL scope = applies to everyone.
-    scope_persona: Mapped[str | None] = mapped_column(String(16))
     scope_category_path: Mapped[str | None] = mapped_column(Text)
     # Also shown to users, word for word, at the top of the chat widget.
     show_banner: Mapped[bool] = mapped_column(server_default=text("false"))
@@ -706,7 +654,7 @@ class Issue(Base):
 
 
 class QuestionAnalysis(Base):
-    """What customers are asking, grouped into themes by the model (services/question_analysis.py).
+    """What candidates are asking, grouped into themes by the model (services/question_analysis.py).
     The model names the themes; every number in them is counted from `turns` and `feedback`."""
 
     __tablename__ = "question_analyses"
@@ -797,6 +745,8 @@ class Challenge(Base):
     feed_url: Mapped[str | None] = mapped_column(Text, unique=True)
     title: Mapped[str] = mapped_column(Text)
     organiser: Mapped[str | None] = mapped_column(Text)
+    # What support knows that the page doesn't (or gets wrong); kept across re-scrapes.
+    organiser_updates: Mapped[str | None] = mapped_column(Text)
     state: Mapped[str] = mapped_column(String(16), server_default=ChallengeState.DRAFT.value)
     last_checked_at: Mapped[datetime | None]
     last_check_result: Mapped[str | None] = mapped_column(String(16))
@@ -913,7 +863,6 @@ class Handoff(Base):
     __table_args__ = (
         _one_of("trigger", HandoffTrigger),
         _one_of("status", HandoffStatus),
-        _one_of("persona", Persona),
         _one_of("topic", Topic),
         Index("ix_handoffs_offered_at", "offered_at"),
         Index("ix_handoffs_conversation_status", "conversation_id", "status"),
@@ -924,7 +873,6 @@ class Handoff(Base):
         ForeignKey("conversations.id", ondelete="CASCADE")
     )
     turn_id: Mapped[UUID | None] = mapped_column(ForeignKey("turns.id", ondelete="SET NULL"))
-    persona: Mapped[str] = mapped_column(String(16))
     trigger: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(16))
     topic: Mapped[str | None] = mapped_column(String(24))
@@ -935,3 +883,14 @@ class Handoff(Base):
     drafted_at: Mapped[datetime | None]
     ticket_created_at: Mapped[datetime | None]
     ticket_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class OverviewSummary(Base):
+    """The overview for one long period, computed by the scheduler so no request waits for it
+    (services/insights.py). Counts only, one row per period."""
+
+    __tablename__ = "overview_summaries"
+
+    days: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    computed_at: Mapped[datetime] = _created_at()
+    body: Mapped[dict[str, Any]] = mapped_column(JSONB)

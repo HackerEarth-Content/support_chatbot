@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.orm import BlockedArticle
 from services.knowledge_base import (
     get_active_snapshot_id,
-    load_recruiter_sections,
+    load_sections,
     render_table_of_contents,
     section_id,
 )
@@ -27,7 +27,7 @@ from services.retrieval import Bm25Index
 @dataclass(frozen=True)
 class KnowledgeBaseView:
     snapshot_id: int
-    sections: dict[str, dict]  # section id -> row from load_recruiter_sections
+    sections: dict[str, dict]  # section id -> row from load_sections
     table_of_contents: str
     bm25: Bm25Index
     blocked: frozenset[str] = frozenset()
@@ -61,6 +61,6 @@ async def get_knowledge_base_view(session: AsyncSession) -> KnowledgeBaseView | 
         return _current
     async with _lock:
         if _current is None or (_current.snapshot_id, _current.blocked) != (snapshot_id, blocked):
-            rows = await load_recruiter_sections(session)
+            rows = await load_sections(session)
             _current = build_view(snapshot_id, rows, blocked)
     return _current

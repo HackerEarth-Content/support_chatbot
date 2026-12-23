@@ -6,11 +6,9 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from core.orm import (
-    Channel,
     Conversation,
     LlmCall,
     Message,
-    Persona,
     RateLimitWindow,
     SecurityEvent,
     ToolCall,
@@ -22,9 +20,6 @@ _ERASED, _KEPT = "1" * 64, "2" * 64
 
 async def _seed(session, user_hash):
     conversation = Conversation(
-        persona=Persona.RECRUITER,
-        channel=Channel.PLATFORM,
-        tenant_id="acme",
         user_hash=user_hash,
         prompt_version="test",
     )
@@ -83,7 +78,6 @@ async def test_erasure_removes_one_users_data_and_keeps_cost_rows(session_factor
 
     assert deleted == {
         "conversations": 1,
-        "screenshots": 0,
         "tool_calls": 1,
         "security_events": 1,
         "rate_limit_windows": 1,

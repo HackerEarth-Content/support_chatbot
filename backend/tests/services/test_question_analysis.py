@@ -52,16 +52,13 @@ async def empty(session_factory):
 async def _ask(factory, user, question, outcome, *, cited=(), rating=None, minutes_ago=10):
     at = datetime.now(UTC) - timedelta(minutes=minutes_ago)
     async with factory() as session, session.begin():
-        conversation = Conversation(
-            persona="recruiter", channel="platform", user_hash=f"{user:064x}", prompt_version="t"
-        )
+        conversation = Conversation(user_hash=f"{user:064x}", prompt_version="t")
         session.add(conversation)
         await session.flush()
         turn = Turn(
             conversation_id=conversation.id,
             user_hash=conversation.user_hash,
             status="completed",
-            persona="recruiter",
             topic="invites",
             outcome=outcome,
             cited_article_ids=list(cited),

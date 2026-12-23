@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from core.orm import BlockedArticle, Persona, PinnedNotice
+from core.orm import BlockedArticle, PinnedNotice
 from services import kb_view, ops
 from services.agent import build_answer_system, build_system
 from services.kb_view import build_view
@@ -34,7 +34,7 @@ async def test_blocking_rebuilds_the_cached_view(session_factory):
     assert article_id not in {row["article_id"] for row in blocked_view.sections.values()}
 
 
-async def test_active_notices_for_the_audience_reach_both_prompts(session_factory):
+async def test_active_notices_reach_both_prompts(session_factory):
     now = datetime.now(UTC)
     async with session_factory() as session, session.begin():
         session.add_all(
@@ -49,32 +49,25 @@ async def test_active_notices_for_the_audience_reach_both_prompts(session_factor
                     owner_email="ops@hackerearth.com",
                     expires_at=now - timedelta(minutes=1),
                 ),
-                PinnedNotice(
-                    body="Candidates only.",
-                    scope_persona=Persona.COMMUNITY,
-                    owner_email="ops@hackerearth.com",
-                    expires_at=now + timedelta(hours=2),
-                ),
             ]
         )
         await session.flush()
-        notices = await ops.active_notices(session, Persona.RECRUITER)
+        notices = await ops.active_notices(session)
 
     assert notices == ["Invites are delayed today."]
-    system = build_system(build_view(1, _ROWS), Persona.RECRUITER, notices=notices)
+    system = build_system(build_view(1, _ROWS), notices=notices)
     assert "Invites are delayed today." in system[-1]["text"]
     assert "cache_control" not in system[-1]  # after the cached table of contents
-    assert "Invites are delayed today." in build_answer_system(Persona.RECRUITER, notices=notices)
+    assert "Invites are delayed today." in build_answer_system(notices=notices)
 
 
-async def test_banners_are_opt_in_current_and_for_the_audience(session_factory):
+async def test_banners_are_opt_in_and_current(session_factory):
     now = datetime.now(UTC)
 
-    def notice(body, *, hours=2, banner=True, persona=None):
+    def notice(body, *, hours=2, banner=True):
         return PinnedNotice(
             body=body,
             show_banner=banner,
-            scope_persona=persona,
             owner_email="ops@hackerearth.com",
             expires_at=now + timedelta(hours=hours),
         )
@@ -83,15 +76,13 @@ async def test_banners_are_opt_in_current_and_for_the_audience(session_factory):
         session.add_all(
             [
                 notice("Everyone"),
-                notice("Recruiters", persona=Persona.RECRUITER),
-                notice("Candidates", persona=Persona.COMMUNITY),
                 notice("Assistant only", banner=False),
                 notice("Expired", hours=-1),
             ]
         )
         await session.flush()
-        shown = await ops.active_banners(session, Persona.RECRUITER)
-    assert {n.body for n in shown} == {"Everyone", "Recruiters"}
+        shown = await ops.active_banners(session)
+    assert {n.body for n in shown} == {"Everyone"}
 
 
 def test_a_banner_must_be_short():

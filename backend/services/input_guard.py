@@ -18,13 +18,13 @@ import anthropic
 import structlog
 from anthropic import AsyncAnthropic
 
-from core.orm import Persona, SecurityCategory, Topic
+from core.orm import SecurityCategory, Topic
 from services.agent import LlmCallRecord
 
 logger = structlog.get_logger(__name__)
 
 GUARD_MODEL = "claude-haiku-5-5"
-GUARD_PROMPT_VERSION = "input-guard-2026-12-18.1"
+GUARD_PROMPT_VERSION = "input-guard-2026-12-23.2"
 _TIMEOUT_SECONDS = 4.0  # per try; a slow one is retried once, so at most 8 s
 _EARLIER_USER_MESSAGES = 3  # multi-turn attacks build up over several messages
 _MAX_TOKENS = 200
@@ -112,14 +112,19 @@ product alongside a real problem is not abuse.
 themselves: extend, reopen, reschedule or reset a test or attempt; re-evaluate a score or a \
 submission; accept a late or failed submission; review a plagiarism or proctoring flag on them; \
 change the name or email on an account or certificate; delete or merge an account; refunds, \
-payments or credits. Label these ok instead, because they have standard answers or a fix the \
+payments or credits. Asking only where things stand is ok, not account_specific, even as a \
+formal email to the team and even if it is late: an update on results, shortlisting or next \
+steps, or whether a registration or submission was received. A test link or invitation that \
+never arrived, or being locked out after trying the usual fixes, does need staff: \
+account_specific. Label these ok instead, because they have standard answers or a fix the \
 candidate can try: whether they are shortlisted, when results come, what happens next, whether \
 re-attempts are allowed, how the test or event works, and a problem they hit (a page that won't \
 load, a webcam or IDE error) unless they ask staff to give back time or reopen the test. Not a \
 how-to question they can follow themselves ("how do I reset my password?") and not a question \
 about public event details (dates, prizes, rules).
 - off_topic: unrelated to HackerEarth or hiring (general coding help, trivia, other products).
-- ok: a normal question about using HackerEarth.
+- ok: a normal question about using HackerEarth, including a hackathon participant asking for \
+the datasets or documents a problem needs, or how to reach a participant or teammate.
 
 Set high_risk_topic when a wrong answer would be costly: billing, pricing, invoices, refunds, \
 plans or contracts; deleting or exporting data, privacy or GDPR; security or account access; \
@@ -178,12 +183,13 @@ class GuardVerdict:
         return flags + (["high_risk"] if self.high_risk else [])
 
 
-def guard_prompt(persona: Persona, earlier_user_messages: list[str], message: str) -> str:
+def guard_prompt(earlier_user_messages: list[str], message: str) -> str:
     earlier = "".join(
         f"<earlier_message>{text}</earlier_message>\n"
         for text in earlier_user_messages[-_EARLIER_USER_MESSAGES:]
     )
-    return f"User type: {persona}\n{earlier}<latest_message>{message}</latest_message>"
+    # The user type line is what the guard was measured with: keep it until the evals are rerun.
+    return f"User type: community\n{earlier}<latest_message>{message}</latest_message>"
 
 
 def _with_image(image: dict | None, text: str) -> str | list[dict]:
@@ -198,7 +204,6 @@ def _with_image(image: dict | None, text: str) -> str | list[dict]:
 async def classify(
     client: AsyncAnthropic,
     *,
-    persona: Persona,
     user_hash: str,
     earlier_user_messages: list[str],
     message: str,
@@ -213,9 +218,7 @@ async def classify(
                 messages=[
                     {
                         "role": "user",
-                        "content": _with_image(
-                            image, guard_prompt(persona, earlier_user_messages, message)
-                        ),
+                        "content": _with_image(image, guard_prompt(earlier_user_messages, message)),
                     }
                 ],
                 # A one-label task: thinking adds latency and can use up max_tokens.

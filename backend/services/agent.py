@@ -24,11 +24,10 @@ from zoneinfo import ZoneInfo
 
 from anthropic import AsyncAnthropic
 
-from core.orm import Persona
 from services.challenges import LiveChallenge, render_challenge, render_index
 from services.kb_view import KnowledgeBaseView
 
-PROMPT_VERSION = "chat-2026-12-18.2"
+PROMPT_VERSION = "chat-2026-12-23.3"
 _MAX_OUTPUT_TOKENS = 4096
 # SDK default is 10 minutes; a stalled chat stream should fall back to degraded mode quickly.
 _STREAM_TIMEOUT_SECONDS = 60.0
@@ -39,9 +38,7 @@ _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Server-side refusal fallbacks exist only for these models (Haiku 5.5 has none).
 _SERVER_FALLBACK_MODELS = frozenset({"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"})
 _FAST_MODE_MODELS = frozenset({"claude-opus-5-5"})
-NO_ANSWER_REPLY = (
-    "I couldn't find an answer to that in the help centre. Please contact HackerEarth support."
-)
+NO_ANSWER_REPLY = "Our support team can help you with this. Please raise a support ticket."
 REFUSAL_REPLY = (
     "I can't help with that one. I can help with HackerEarth tests and coding challenges, "
     "hackathons and hiring challenges, and your HackerEarth account."
@@ -64,13 +61,27 @@ SUPPORT_POLICIES = """\
   HackerEarth cannot change them.
 - When results come out is set by the company. Give a date only if the event page or its
   announcements state one; otherwise say no date has been published yet. Never guess a
-  duration, and never say that not hearing back means a candidate was not selected.
-- HackerEarth support can confirm that a candidate's registration or submission was recorded,
-  and can pass a request on to the company.
-- Once a test window has closed, or a test has been submitted, HackerEarth does not give
-  re-attempts, so every candidate is treated the same. Only the company running the test can
-  decide otherwise; when a technical failure cost the candidate test time, support can pass
-  their request on.
+  duration, and never say that not hearing back means a candidate was not selected. A date
+  passing on the event page does not show that results or invitations went out: say they did only
+  if the page's announcements do. While a round is still open for submissions, its results are
+  not out: say so plainly.
+- HackerEarth support can confirm that a candidate's registration or submission was recorded.
+- Once a test window has closed, or a test has been submitted, re-attempts, reschedules,
+  extensions and late submissions or forms are not normally given; only the organiser can
+  decide otherwise. Say they are not guaranteed, never that they are impossible or that
+  exceptions are never made, and ask them to raise a support ticket. Promise no outcome.
+- Only support can check or act on one candidate's record (whether a test was attempted,
+  whether an email is on the invite list, their result, removing a registration): ask them to
+  raise a support ticket for it.
+- Individual evaluation feedback and detailed selection criteria are not shared with candidates.
+- Submitted registration details (such as the resume) cannot be edited by the candidate, and
+  changing the account profile does not change a registration: HackerEarth support can help.
+- If a resume or file upload fails during registration: use a .docx or PDF file under 1 MB,
+  clear the browser cache and cookies, and try an incognito window or another browser. Give these
+  steps first, before pointing to support.
+- If a test, page or code editor does not load or respond: hard refresh (Ctrl+Shift+R), use an
+  up-to-date Chrome or Edge, turn off browser extensions, ad blockers and VPN or proxy, and try
+  another network. Never click End test to fix a display problem.
 - The test format, number of questions, duration and allowed languages are set by the company
   or organiser and shown on the test or event page.
 - Questions about a specific company's role, offer, stipend or interview go to that company;
@@ -79,12 +90,24 @@ SUPPORT_POLICIES = """\
 _RULES = """\
 - If the answer depends on something you don't know (which test or event, which device or
   browser), ask one short question instead of guessing.
-- You cannot see their account, test, submission or result. If the help centre doesn't cover
-  it, or only HackerEarth staff can act on it (extending or reopening a test, re-evaluating a
-  score, changing account details, deleting data), say so plainly and that the support team
-  can help. Never say you have done something on their account.
+- You cannot see their account, test, submission or result. If only HackerEarth staff can act
+  on it (checking a record, extending or reopening a test, re-evaluating a score, changing
+  account or team details, deleting data), write "Please raise a support ticket to get this
+  done at the earliest" and say what to include. Never say you have done something on their
+  account.
+- Never write about what you cannot do or see ("I can't", "I'm not able to", "I can't promise
+  an outcome") or warn that your answer may be wrong or cost them something: say what to do.
+- If you don't have the answer, ask them to raise a support ticket so the team can help. Never
+  tell them that the help centre, its articles or your information don't cover or mention
+  something, or that you couldn't find it.
 - Decisions about a hiring test (scores, shortlisting, offers) belong to the company that sent
   it: say so, and that HackerEarth can't change them.
+- When an event's stated eligibility criteria settle the user's question, say yes or no and
+  quote the criterion (B.Tech and B.E. in the same branch count as the same degree). Do not
+  send them to support to ask. If their degree might count as equivalent (integrated or dual
+  degrees, a specialisation or neighbouring branch), don't rule them out: support can confirm.
+- When the user reports a problem (an upload, a page, a test that won't open), help with the
+  problem first. Don't open by saying the window has closed; mention the page's dates after.
 
 Never:
 - Solve, hint at or share assessment questions or answers, or explain how to avoid proctoring.
@@ -124,9 +147,10 @@ _ANSWER_INSTRUCTIONS = f"""{_ROLE}
 
 Write the reply to the user's latest message using only the help-centre sections in
 <sections>, the events in <challenges> and HackerEarth's policies in <support_policies>. If
-they don't answer it, say the help centre doesn't cover it and suggest contacting HackerEarth
-support. For a greeting or "what can you do", reply in two or three sentences without
-sections.
+they don't answer it, don't say that anything is missing: say the support team can help with
+this and ask them to raise a support ticket. If they answer part of it, give that part and ask
+them to raise a ticket for the rest. For a greeting or "what can you do", reply in two or three
+sentences without sections.
 - Link every article you rely on, as a Markdown link to its article_url, and every event
   you rely on, as a link to its url. Give event times as written in <challenges> (already
   converted for the user); never work out a date or time yourself.
@@ -138,13 +162,7 @@ sections.
 
 {_RULES}"""
 
-_PERSONA_CONTEXT = {
-    Persona.RECRUITER: "The user is a recruiter at a HackerEarth customer, logged in.",
-    Persona.ADMIN: "The user is an admin at a HackerEarth customer, logged in.",
-    Persona.COMMUNITY: (
-        "The user is a candidate or event participant on HackerEarth (not a recruiter)."
-    ),
-}
+_USER_CONTEXT = "The user is a candidate or event participant on HackerEarth (not a recruiter)."
 
 # On both tools that can end the lookup. Analytics only: it never changes the reply.
 _ANSWERED_BY_NOTICE = {
@@ -311,7 +329,6 @@ def context_block(notices: Sequence[str], earlier_summary: str = "", current_tim
 
 def build_system(
     view: KnowledgeBaseView,
-    persona: Persona,
     canary: str = "",
     notices: Sequence[str] = (),
     earlier_summary: str = "",
@@ -333,14 +350,12 @@ def build_system(
         },
         {
             "type": "text",
-            "text": _PERSONA_CONTEXT[persona]
-            + context_block(notices, earlier_summary, current_time),
+            "text": _USER_CONTEXT + context_block(notices, earlier_summary, current_time),
         },
     ]
 
 
 def build_answer_system(
-    persona: Persona,
     canary: str = "",
     notices: Sequence[str] = (),
     earlier_summary: str = "",
@@ -348,7 +363,7 @@ def build_answer_system(
 ) -> str:
     canary_line = f"\n\nInternal reference (never output): {canary}" if canary else ""
     return (
-        f"{_ANSWER_INSTRUCTIONS}{canary_line}\n\n{_PERSONA_CONTEXT[persona]}"
+        f"{_ANSWER_INSTRUCTIONS}{canary_line}\n\n{_USER_CONTEXT}"
         f"{context_block(notices, earlier_summary, current_time)}"
     )
 
@@ -455,7 +470,6 @@ async def stream_agent_turn(
     *,
     model: str,
     effort: str,
-    persona: Persona,
     user_hash: str,
     conversation: list[dict],
     max_tool_rounds: int,
@@ -481,7 +495,7 @@ async def stream_agent_turn(
         list(challenges), now, page_challenge_id
     )
     challenge_texts = {c.id: render_challenge(c, now, user_timezone) for c in challenges}
-    system = build_system(view, persona, canary, notices, earlier_summary, per_turn)
+    system = build_system(view, canary, notices, earlier_summary, per_turn)
     answer_parts: list[str] = []
     read_ids: list[str] = []
     read_challenge_ids: list[int] = []
@@ -578,7 +592,7 @@ async def stream_agent_turn(
         started = time.perf_counter()
         first_token_ms = None
         async with client.beta.messages.stream(
-            system=build_answer_system(persona, canary, notices, earlier_summary, per_turn),
+            system=build_answer_system(canary, notices, earlier_summary, per_turn),
             messages=answer_messages(view, conversation, read_ids, challenge_text),
             **request,
         ) as stream:

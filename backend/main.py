@@ -17,14 +17,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from api.admin_routes import router as admin_router
 from api.challenge_routes import router as challenge_router
 from api.chat_routes import router as chat_router
-from api.dev_routes import router as dev_router
 from api.health_routes import router as health_router
+from api.session_routes import router as session_router
 from core.config import settings
 from core.database import db_manager
 from core.logging import configure_logging
 from core.request_limits import BodySizeLimitMiddleware
 from core.scheduler import start_scheduler
-from services import chat, redaction, turn_stream
+from core.timing import SlowRequestMiddleware
+from services import background, redaction, turn_stream
 
 
 @asynccontextmanager
@@ -43,7 +44,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if scheduler is not None:
             scheduler.shutdown(wait=False)
         await turn_stream.shutdown(settings.TURN_DRAIN_SECONDS)
-        await chat.COMMUNITY_CONTEXT.close()
+        await background.shutdown(settings.TURN_DRAIN_SECONDS)
         if app.state.anthropic is not None:
             await app.state.anthropic.close()
         await db_manager.close()
@@ -74,8 +75,9 @@ app.add_middleware(
     expose_headers=["Retry-After"],
     max_age=600,
 )
+app.add_middleware(SlowRequestMiddleware)  # outermost: times everything
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(admin_router)
 app.include_router(challenge_router)
-app.include_router(dev_router)  # 404 outside development
+app.include_router(session_router)

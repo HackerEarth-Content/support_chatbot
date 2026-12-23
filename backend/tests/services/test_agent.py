@@ -1,10 +1,11 @@
 """Tests for the agent turn loop with a scripted fake of the streaming Messages API."""
 
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from core.orm import Persona
 from services.agent import (
+    NO_ANSWER_REPLY,
     REFUSAL_REPLY,
     TextDelta,
     TurnResult,
@@ -14,6 +15,7 @@ from services.agent import (
     current_time_block,
     stream_agent_turn,
 )
+from services.chat import WITHHELD_INTRO
 from services.kb_view import build_view
 from tests.challenge_pipeline.conftest import LP_URL
 
@@ -87,7 +89,6 @@ async def _run(client, max_tool_rounds=4):
             build_view(1, _ROWS),
             model="claude-opus-5-5",
             effort="low",
-            persona=Persona.RECRUITER,
             user_hash="h",
             conversation=[{"role": "user", "content": "How do I cancel an invite?"}],
             max_tool_rounds=max_tool_rounds,
@@ -152,7 +153,6 @@ async def test_fallbacks_only_for_supported_models_and_speed_passed_through():
             build_view(1, _ROWS),
             model=model,
             effort="low",
-            persona=Persona.RECRUITER,
             user_hash="h",
             conversation=[{"role": "user", "content": "hi"}],
             max_tool_rounds=1,
@@ -212,7 +212,6 @@ async def test_lookup_and_writing_can_use_different_models_and_fast_mode_only_on
         model="claude-opus-5-5",
         lookup_model="claude-sonnet-5-5",
         effort="low",
-        persona=Persona.RECRUITER,
         user_hash="h",
         conversation=[{"role": "user", "content": "hi"}],
         max_tool_rounds=2,
@@ -255,13 +254,13 @@ def test_current_time_reaches_both_prompts_and_keeps_the_cached_prefix_stable():
     morning = current_time_block(datetime(2027, 1, 17, 6, 0, tzinfo=UTC), "Asia/Kolkata")
     evening = current_time_block(datetime(2027, 1, 17, 18, 0, tzinfo=UTC), "Asia/Kolkata")
 
-    morning_system = build_system(view, Persona.COMMUNITY, current_time=morning)
-    evening_system = build_system(view, Persona.COMMUNITY, current_time=evening)
+    morning_system = build_system(view, current_time=morning)
+    evening_system = build_system(view, current_time=evening)
 
     # Everything up to the cache breakpoint must not change with the clock.
     assert morning_system[:2] == evening_system[:2]
     assert morning in morning_system[-1]["text"]
-    assert morning in build_answer_system(Persona.COMMUNITY, current_time=morning)
+    assert morning in build_answer_system(current_time=morning)
 
 
 async def test_an_event_read_in_the_lookup_reaches_the_answer_step():
@@ -283,7 +282,6 @@ async def test_an_event_read_in_the_lookup_reaches_the_answer_step():
             build_view(1, _ROWS),
             model="claude-opus-5-5",
             effort="low",
-            persona=Persona.COMMUNITY,
             user_hash="h",
             conversation=[{"role": "user", "content": "When is the deadline?"}],
             max_tool_rounds=4,
@@ -306,9 +304,15 @@ async def test_an_event_read_in_the_lookup_reaches_the_answer_step():
 def test_support_policies_reach_both_prompts():
     from services.agent import SUPPORT_POLICIES
 
-    lookup = build_system(build_view(1, _ROWS), Persona.COMMUNITY)
-    answer = build_answer_system(Persona.COMMUNITY)
+    lookup = build_system(build_view(1, _ROWS))
+    answer = build_answer_system()
 
     assert "contacts shortlisted candidates" in SUPPORT_POLICIES
     assert SUPPORT_POLICIES in lookup[0]["text"]  # in the cached instructions, not per turn
     assert SUPPORT_POLICIES in answer
+
+
+def test_fixed_replies_never_tell_candidates_an_article_is_missing():
+    for reply in (NO_ANSWER_REPLY, WITHHELD_INTRO):
+        assert "support ticket" in reply
+        assert not re.search(r"(?i)help[- ]cent|couldn't find|doesn't cover", reply)

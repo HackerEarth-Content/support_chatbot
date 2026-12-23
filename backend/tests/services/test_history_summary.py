@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
-from core.orm import Channel, Conversation, LlmCall, Message, Persona
+from core.orm import Conversation, LlmCall, Message
 from services.history_summary import (
     HISTORY_MESSAGES,
     SUMMARY_PROMPT_VERSION,
@@ -32,9 +32,6 @@ class _FakeHaiku:
 async def test_older_messages_are_summarised_once(session_factory):
     async with session_factory() as session, session.begin():
         conversation = Conversation(
-            persona=Persona.RECRUITER,
-            channel=Channel.PLATFORM,
-            tenant_id="acme",
             user_hash="d" * 64,
             prompt_version="test",
         )

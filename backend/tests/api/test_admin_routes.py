@@ -8,7 +8,7 @@ from main import app
 
 def test_admin_routes_need_configuration_and_the_exact_token(monkeypatch):
     client = TestClient(app)  # not entered as a context manager: the lifespan (DB, sync) stays off
-    body = {"user_id": "someone"}
+    body = {"conversation_id": "00000000-0000-0000-0000-000000000000"}
 
     monkeypatch.setattr(settings, "ADMIN_API_TOKEN", "")
     assert client.post("/v1/admin/erasures", json=body).status_code == 503

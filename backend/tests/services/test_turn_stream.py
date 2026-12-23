@@ -3,9 +3,7 @@
 import asyncio
 import json
 
-from sqlalchemy import select
-
-from core.orm import Channel, Conversation, Persona, Turn, TurnEvent
+from core.orm import Conversation, Turn
 from services import turn_stream
 from services.turn_stream import follow_turn, start_turn_stream
 
@@ -13,9 +11,6 @@ from services.turn_stream import follow_turn, start_turn_stream
 async def _turn(session_factory) -> Turn:
     async with session_factory() as session, session.begin():
         conversation = Conversation(
-            persona=Persona.RECRUITER,
-            channel=Channel.PLATFORM,
-            tenant_id="acme",
             user_hash="f" * 64,
             prompt_version="test",
         )
@@ -51,9 +46,7 @@ async def _collect(stream):
 async def test_live_stream_and_resume_from_memory_and_from_the_database(session_factory):
     turn = await _turn(session_factory)
     pairs = [("text", {"delta": "Hello "}), ("text", {"delta": "there."}), ("done", {"flags": []})]
-    broadcast = start_turn_stream(
-        session_factory, turn.id, turn.conversation_id, _events(*pairs), resumable=True
-    )
+    broadcast = start_turn_stream(session_factory, turn.id, turn.conversation_id, _events(*pairs))
 
     live = _parse(await _collect(follow_turn(session_factory, turn.id)))
     await broadcast.task
@@ -63,39 +56,10 @@ async def test_live_stream_and_resume_from_memory_and_from_the_database(session_
 
     assert [e for _, e, _ in live] == ["metadata", "text", "text", "done"]
     assert [s for s, _, _ in live] == [1, 2, 3, 4]
-    assert live[0][2]["resumable"] is True
     assert resumed == live[2:] == from_db
     async with session_factory() as session:
         stored = await session.get(Turn, turn.id)
     assert stored.status == "completed" and stored.finished_at is not None
-
-
-async def test_community_turn_is_not_stored_and_stops_when_the_listener_leaves(session_factory):
-    turn = await _turn(session_factory)
-    gate = asyncio.Event()
-
-    async def slow_events():
-        yield "text", {"delta": "Hi"}
-        await gate.wait()  # never released: the reply is still being written
-        yield "done", {}
-
-    broadcast = start_turn_stream(
-        session_factory, turn.id, turn.conversation_id, slow_events(), resumable=False
-    )
-    listener = follow_turn(session_factory, turn.id, cancel_on_disconnect=True)
-    first = await anext(listener)
-    await anext(listener)
-    await listener.aclose()  # the client disconnected
-    await asyncio.gather(broadcast.task, return_exceptions=True)
-
-    assert '"resumable": false' in first
-    assert broadcast.task.cancelled()
-    async with session_factory() as session:
-        stored = await session.get(Turn, turn.id)
-        events = (
-            await session.scalars(select(TurnEvent).where(TurnEvent.turn_id == turn.id))
-        ).all()
-    assert stored.status == "failed" and events == []
 
 
 async def test_failure_ends_the_stream_with_an_error_event(session_factory):
@@ -105,7 +69,6 @@ async def test_failure_ends_the_stream_with_an_error_event(session_factory):
         turn.id,
         turn.conversation_id,
         _events(("text", {"delta": "partial"}), fail=True),
-        resumable=True,
     )
 
     events = _parse(await _collect(follow_turn(session_factory, turn.id)))
@@ -114,18 +77,15 @@ async def test_failure_ends_the_stream_with_an_error_event(session_factory):
 
 
 async def test_shutdown_lets_a_quick_reply_finish_and_cancels_a_slow_one(session_factory):
-    # not resumable: the test session is one shared connection, so no concurrent event writes
     async def slow(seconds):
         await asyncio.sleep(seconds)
         yield "done", {}
 
     quick_turn, slow_turn = await _turn(session_factory), await _turn(session_factory)
     quick = start_turn_stream(
-        session_factory, quick_turn.id, quick_turn.conversation_id, slow(0.05), resumable=False
+        session_factory, quick_turn.id, quick_turn.conversation_id, slow(0.05)
     )
-    stuck = start_turn_stream(
-        session_factory, slow_turn.id, slow_turn.conversation_id, slow(60), resumable=False
-    )
+    stuck = start_turn_stream(session_factory, slow_turn.id, slow_turn.conversation_id, slow(60))
     assert turn_stream.running_count() == 2
 
     await turn_stream.shutdown(drain_seconds=0.5)
@@ -153,7 +113,6 @@ async def test_finished_turn_records_timings_and_a_crash_records_error(session_f
         turn.id,
         turn.conversation_id,
         _events(("text", {"delta": "Hi"}), fail=True),
-        resumable=False,
     )
     await broadcast.task
 

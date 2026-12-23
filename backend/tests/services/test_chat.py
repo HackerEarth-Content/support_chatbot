@@ -12,12 +12,10 @@ from sqlalchemy import delete, func, select
 from core.auth import Caller
 from core.config import settings
 from core.orm import (
-    Channel,
     Conversation,
     Handoff,
     LlmCall,
     Message,
-    Persona,
     SecurityEvent,
     ServiceMode,
     ToolCall,
@@ -29,12 +27,8 @@ from services.chat import DEGRADED_INTRO, OFF_REPLY, create_conversation, run_tu
 from services.kb_view import build_view
 from tests.services.test_agent import _ROWS, _FakeClient, _message, _tool_use
 
-_CALLER = Caller(
-    user_hash="a" * 64, persona=Persona.RECRUITER, channel=Channel.PLATFORM, tenant_id="acme"
-)
-_COMMUNITY_CALLER = Caller(
-    user_hash="f" * 64, persona=Persona.COMMUNITY, channel=Channel.COMMUNITY_PAGE, tenant_id=None
-)
+_CALLER = Caller(user_hash="a" * 64)
+_OTHER_CALLER = Caller(user_hash="f" * 64)
 
 
 @pytest.fixture(autouse=True)
@@ -178,7 +172,7 @@ async def test_turn_streams_cites_and_stores_redacted_with_telemetry(session_fac
     assert client.requests[0]["messages"][-1]["content"].startswith("I'm priya@example.com")
     assert messages[1].cited_article_ids == ["11"]
     turn = await _latest_turn(session_factory, conversation)
-    assert (turn.topic, turn.outcome, turn.persona) == ("invites", "answered_cited", "recruiter")
+    assert (turn.topic, turn.outcome) == ("invites", "answered_cited")
     assert (turn.read_section_ids, turn.cited_article_ids) == (["11#0"], ["11"])
     assert turn.cost_usd is not None and {c.turn_id for c in calls} == {turn.id}
     assert sorted(c.purpose for c in calls) == ["agent", "agent", "input_guard"]
@@ -400,25 +394,18 @@ async def test_canary_in_the_reply_stops_it_and_records_a_security_event(session
     assert event.category == "canary_leak" and event.severity == 1
 
 
-async def test_community_turns_store_no_text_but_keep_context_in_memory(session_factory):
-    candidate = Caller(
-        user_hash="c" * 64,
-        persona=Persona.COMMUNITY,
-        channel=Channel.COMMUNITY_PAGE,
-        tenant_id=None,
-    )
+async def test_the_next_turn_reads_the_stored_redacted_history(session_factory):
     first = _GuardedClient([(["Use the practice test."], _message([]))])
-    events, messages, calls, _, conversation = await _turn(
-        session_factory, first, "I'm priya@example.com, how do I practise?", caller=candidate
+    events, messages, _, _, conversation = await _turn(
+        session_factory, first, "I'm priya@example.com, how do I practise?"
     )
     second = _GuardedClient([(["Yes."], _message([]))])
-    await _turn(session_factory, second, "Is it free?", conversation, caller=candidate)
+    await _turn(session_factory, second, "Is it free?", conversation)
 
-    assert messages == [] and dict(events)["done"]["message_id"] is None
-    assert sorted(c.purpose for c in calls) == ["agent", "input_guard"]
+    assert dict(events)["done"]["message_id"] == messages[-1].id
     history = second.requests[0]["messages"]
     assert [m["role"] for m in history] == ["user", "assistant", "user"]
-    assert "priya@example.com" not in history[0]["content"]  # context is redacted too
+    assert "priya@example.com" not in history[0]["content"]
 
 
 async def test_kill_switch_answers_without_calling_any_model(session_factory):
@@ -458,17 +445,10 @@ async def test_daily_spend_cap_switches_to_search_only(session_factory, monkeypa
     assert client.requests == []
 
 
-@pytest.mark.parametrize("caller", [_CALLER, _COMMUNITY_CALLER])
-async def test_screenshot_reaches_guard_and_agent_and_is_kept_for_customers_only(
-    session_factory, caller, tmp_path, monkeypatch
-):
-    from core.config import settings
-    from core.orm import Attachment
+async def test_screenshot_reaches_guard_and_agent(session_factory):
     from services import screenshots
     from tests.services.test_screenshots import _image
 
-    monkeypatch.setattr(settings, "SCREENSHOT_BUCKET", "")
-    monkeypatch.setattr(settings, "SCREENSHOT_LOCAL_DIR", str(tmp_path))
     shot = screenshots.decode(_image(size=(40, 40)))
     client = _GuardedClient(
         [
@@ -477,9 +457,7 @@ async def test_screenshot_reaches_guard_and_agent_and_is_kept_for_customers_only
         ]
     )
 
-    events, messages, *_ = await _turn(
-        session_factory, client, "What is this error?", caller=caller, screenshot=shot
-    )
+    events, *_ = await _turn(session_factory, client, "What is this error?", screenshot=shot)
 
     guard_content = client.guard_requests[0]["messages"][0]["content"]
     assert guard_content[1] == shot.content_block()
@@ -488,14 +466,6 @@ async def test_screenshot_reaches_guard_and_agent_and_is_kept_for_customers_only
     answer = answer_messages(build_view(1, _ROWS), client.requests[0]["messages"], ["11#0"])
     assert answer[-1]["content"][1] == shot.content_block()
     assert "screenshot" in dict(events)["done"]["flags"]
-    async with session_factory() as session:
-        kept = (
-            await session.scalars(
-                select(Attachment).where(Attachment.message_id.in_([m.id for m in messages]))
-            )
-        ).all()
-    assert len(kept) == (1 if caller.is_customer else 0)
-    assert len(list(tmp_path.rglob("*.png"))) == len(kept)
 
 
 async def _handoffs(session_factory, conversation):
@@ -509,7 +479,7 @@ async def test_asking_for_a_person_goes_to_support_without_running_the_agent(ses
     client = _GuardedClient([])  # the agent has no script: calling it would fail the test
 
     events, _, _, _, conversation = await _turn(
-        session_factory, client, "Please connect me to a human agent", caller=_COMMUNITY_CALLER
+        session_factory, client, "Please connect me to a human agent", caller=_OTHER_CALLER
     )
 
     text = "".join(data["delta"] for name, data in events if name == "text")
@@ -518,11 +488,7 @@ async def test_asking_for_a_person_goes_to_support_without_running_the_agent(ses
     turn = await _latest_turn(session_factory, conversation)
     assert turn.outcome == "not_covered"
     [offer] = await _handoffs(session_factory, conversation)
-    assert (offer.trigger, offer.status, offer.persona) == (
-        "asked_for_human",
-        "offered",
-        "community",
-    )
+    assert (offer.trigger, offer.status) == ("asked_for_human", "offered")
 
 
 async def test_a_staff_only_request_gets_the_answer_and_then_the_handoff_form(session_factory):
@@ -533,7 +499,7 @@ async def test_a_staff_only_request_gets_the_answer_and_then_the_handoff_form(se
         session_factory,
         client,
         "Please reopen my test, my laptop crashed",
-        caller=_COMMUNITY_CALLER,
+        caller=_OTHER_CALLER,
     )
 
     text = "".join(data["delta"] for name, data in events if name == "text")
@@ -556,7 +522,7 @@ async def test_an_unanswered_question_offers_a_person_without_opening_the_form(s
         session_factory,
         _GuardedClient(script),
         "Why was my score lowered?",
-        caller=_COMMUNITY_CALLER,
+        caller=_OTHER_CALLER,
     )
 
     assert "handoff:no_answer" in dict(events)["done"]["flags"]

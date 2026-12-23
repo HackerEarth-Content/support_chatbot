@@ -28,16 +28,13 @@ async def _turn(
     """One conversation with one reply, `ago` minutes ago."""
     user_hash = f"{user:064x}"
     async with factory() as session, session.begin():
-        conversation = Conversation(
-            persona="community", channel="community_page", user_hash=user_hash, prompt_version="t"
-        )
+        conversation = Conversation(user_hash=user_hash, prompt_version="t")
         session.add(conversation)
         await session.flush()
         turn = Turn(
             conversation_id=conversation.id,
             user_hash=user_hash,
             status="completed",
-            persona="community",
             topic=topic,
             outcome=outcome,
             flags=list(flags),
@@ -97,6 +94,15 @@ async def test_many_users_with_one_problem_open_one_issue(empty):
     assert _keys(found) == {("not_covered", "invites"), ("failed", None)}
     gap = next(i for i in found if i["reason"] == "not_covered")
     assert (gap["users"], gap["replies"], len(gap["examples"])) == (3, 3, 3)
+
+
+async def test_rule_handoffs_and_answered_complaints_are_not_gaps_in_the_bot(empty):
+    for user in range(3):
+        await _turn(empty, user, "not_covered", flags=["handoff:asked_for_human"])
+    for user in range(10, 13):  # answered, then disliked: not "no answer"
+        await _turn(empty, user, rating=-1, topic="proctoring")
+
+    assert await _open(empty) == []
 
 
 async def test_usual_volume_is_quiet_and_a_surge_is_not(empty):

@@ -23,11 +23,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from challenge_pipeline.next_page import next_event_text
 from kb_pipeline.sections import html_to_markdown
 
 ALLOWED_HOST = "www.hackerearth.com"
 EVENTS_FEED_URL = "https://www.hackerearth.com/chrome-extension/events/"
-_CHALLENGE_PATH = re.compile(r"^/(?:challenges/[a-z0-9-]+/[a-z0-9-]+|lp/challenges/[a-z0-9-]+)$")
+_CHALLENGE_PATH = re.compile(
+    r"^/(?:(?:community/)?challenges/[a-z0-9-]+/[a-z0-9_-]+|lp/challenges/[a-z0-9_-]+)$"
+)
 _REDIRECT_PATH = re.compile(r"^/[\w./-]*$")
 _MAX_REDIRECTS = 5
 _MAX_PAGE_BYTES = 5_000_000
@@ -225,7 +228,9 @@ async def fetch_page(
         raise FetchError(f"The page answered HTTP {response.status_code}", response.status_code)
     if "html" not in response.headers.get("content-type", ""):
         raise FetchError("The page is not HTML")
-    page_text = html_to_markdown(body.decode(response.encoding or "utf-8", errors="replace"))
+    html = body.decode(response.encoding or "utf-8", errors="replace")
+    # Pages under /community/ draw themselves in the browser: read their embedded event record.
+    page_text = next_event_text(html) or html_to_markdown(html)
     if not page_text.strip():
         raise FetchError("The page has no text")
     return FetchedPage(final_url=final_url, page_text=page_text)

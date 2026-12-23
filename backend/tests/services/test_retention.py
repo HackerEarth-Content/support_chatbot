@@ -4,18 +4,17 @@ from datetime import timedelta
 
 from sqlalchemy import func, select, update
 
-from core.orm import Channel, Conversation, Message, Persona, Turn, TurnEvent
+from core.orm import Conversation, Feedback, Message, Turn, TurnEvent
 from services.retention import STALE_TURN_MINUTES, purge_expired
 
 
 async def test_old_events_transcripts_and_stale_turns_are_purged(session_factory):
     async with session_factory() as session, session.begin():
         conversation = Conversation(
-            persona=Persona.RECRUITER,
-            channel=Channel.PLATFORM,
-            tenant_id="acme",
             user_hash="9" * 64,
             prompt_version="test",
+            history_summary="asked about a test link",
+            handoff_summary="needs a new link",
         )
         session.add(conversation)
         await session.flush()
@@ -35,8 +34,23 @@ async def test_old_events_transcripts_and_stale_turns_are_purged(session_factory
                 Message(conversation_id=conversation.id, role="user", text_redacted="new"),
             ]
         )
+        session.add(
+            Feedback(
+                conversation_id=conversation.id,
+                turn_id=old_turn.id,
+                kind="answer",
+                rating=-1,
+                comment_redacted="did not help",
+            )
+        )
         await session.flush()
         long_ago = func.now() - timedelta(days=400)
+        await session.execute(update(Feedback).values(created_at=long_ago))
+        await session.execute(
+            update(Conversation)
+            .where(Conversation.id == conversation.id)
+            .values(started_at=func.now() - timedelta(days=100))
+        )
         await session.execute(
             update(TurnEvent).where(TurnEvent.turn_id == old_turn.id).values(created_at=long_ago)
         )
@@ -59,6 +73,11 @@ async def test_old_events_transcripts_and_stale_turns_are_purged(session_factory
         ).all()
         events = (await session.scalars(select(TurnEvent.turn_id))).all()
         stale = await session.get(Turn, new_turn.id)
+        kept = await session.get(Conversation, conversation.id)
+        comment = await session.scalar(
+            select(Feedback.comment_redacted).where(Feedback.turn_id == old_turn.id)
+        )
+    assert (kept.history_summary, kept.handoff_summary, comment) == (None, None, None)
     assert texts == ["new"] and old_turn.id not in events and new_turn.id in events
     assert stale.status == "failed"
     assert stats["stale_turns"] >= 1
