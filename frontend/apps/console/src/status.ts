@@ -9,24 +9,27 @@ export type OpsStatus = {
   notices: Notice[];
   snapshots: Snapshots;
   blockedCount: number;
+  toReview: number;
   recent: AuditEntry[];
 };
 
 export function useOpsStatus(api: AdminApi) {
   const refresh = useLiveKey(12);
   return useResource<OpsStatus>(async () => {
-    const [issues, notices, snapshots, blocked, audit] = await Promise.all([
+    const [issues, notices, snapshots, blocked, audit, challenges] = await Promise.all([
       api.issues(),
       api.notices(),
       api.snapshots(),
       api.blocked(),
       api.audit(),
+      api.challenges(),
     ]);
     return {
       issues,
       notices,
       snapshots,
       blockedCount: blocked.length,
+      toReview: challenges.filter((c) => c.pending_review).length,
       recent: audit.items.slice(0, 6),
     };
   }, [api, refresh]);

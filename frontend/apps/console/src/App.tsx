@@ -5,6 +5,7 @@ import { Shell } from "./components/Shell";
 import { useRoute } from "./hooks";
 import { Audit } from "./pages/Audit";
 import { ChallengeView, Challenges } from "./pages/Challenges";
+import { Costs } from "./pages/Costs";
 import { Handoffs } from "./pages/Handoffs";
 import { Controls } from "./pages/Controls";
 import { Conversation } from "./pages/Conversation";
@@ -91,7 +92,7 @@ function Console({
         id === "replies" ? (
           <Review key={query} api={api} initialReason={params.get("reason")} topic={params.get("topic")} />
         ) : (
-          <Issues api={api} />
+          <Issues api={api} focus={Number(params.get("issue")) || undefined} />
         );
       break;
     case "conversations":
@@ -111,6 +112,9 @@ function Console({
       break;
     case "controls":
       page = <Controls api={api} mode={mode} onModeChanged={setJustSet} />;
+      break;
+    case "costs":
+      page = <Costs api={api} />;
       break;
     case "settings":
       page = <Settings api={api} />;

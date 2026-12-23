@@ -1,12 +1,11 @@
 // The admin API (backend/api/admin_routes.py). Every change sends X-Admin-Actor for the audit log.
 import { fetchEventSource } from "@microsoft/fetch-event-source";
-import { ApiError, errorFrom, requestJson } from "@support/brand/http";
+import { ApiError, errorFrom, requestJob } from "@support/brand/http";
 
 export type Period = {
   conversations: number;
   handoffs: number;
   turns: number;
-  candidate_turns: number;
   answered_pct: number | null;
   not_covered_pct: number | null;
   failed_pct: number | null;
@@ -46,8 +45,9 @@ export type Overview = {
   current: Period;
   previous: Period;
   endings: Record<Ending, number>;
-  now: { running_turns: number; turns_last_hour: number; failed_last_hour: number };
+  now: { running_turns: number; turns_last_hour: number; failed_last_hour: number; failed_tickets_last_day: number };
   mode: ModeState;
+  spend: Spend;
 };
 
 type Row = Record<string, string | number | null>;
@@ -61,7 +61,6 @@ export type Insights = {
   documentation_gaps: Row[];
   cost_and_latency_by_topic: Row[];
   daily_health: Row[];
-  usage_by_company: Row[];
 };
 
 export type Review = { verdict: Verdict; note: string | null; reviewer_email: string; reviewed_at: string };
@@ -72,8 +71,6 @@ export type QueueItem = {
   turn_id: string;
   conversation_id: string;
   created_at: string;
-  persona: string | null;
-  tenant_id: string | null;
   topic: string | null;
   outcome: string | null;
   flags: string[];
@@ -99,7 +96,7 @@ export type Issue = {
 };
 export type IssueReason = Reason | "self_harm" | "canary_leak" | "high_stakes" | "surge";
 
-/** What customers ask, in themes named by the model; the numbers are counted by the API. */
+/** What candidates ask, in themes named by the model; the numbers are counted by the API. */
 export type QuestionAnalysis = {
   created_at: string;
   days: number;
@@ -125,9 +122,6 @@ export type Queue = { items: QueueItem[]; next_cursor: string | null; open_count
 
 export type ConversationDetail = {
   id: string;
-  persona: string;
-  channel: string;
-  tenant_id: string | null;
   started_at: string;
   ended_at: string | null;
   outcome: string | null;
@@ -153,7 +147,6 @@ export type ConversationDetail = {
 export type Notice = {
   id: number;
   body: string;
-  scope_persona: string | null;
   scope_category_path: string | null;
   show_banner: boolean;
   owner_email: string;
@@ -215,6 +208,7 @@ export type ChallengeRow = {
   pending_review: boolean;
   pending_topics: string[];
   link_count: number;
+  has_updates: boolean;
 };
 export type ChallengePhase = {
   name: string;
@@ -254,6 +248,7 @@ export type ChallengeDetail = {
   url: string;
   feed_url: string | null;
   links: string[];
+  organiser_updates: string | null;
   state: ChallengeState;
   last_checked_at: string | null;
   last_check_result: string | null;
@@ -302,25 +297,37 @@ export type HandoffReport = {
   failed: number;
   ticket_rate_pct: number | null;
   by_trigger: (HandoffGroup & { trigger: string })[];
-  by_topic: (HandoffGroup & { topic: string | null })[];
+  about_unanswered: (HandoffGroup & { topic: string | null })[];
+  about_staff: (HandoffGroup & { topic: string | null })[];
   by_event: (HandoffGroup & { event: string })[];
-  by_persona: (HandoffGroup & { persona: string })[];
   daily: { day: string; offered: number; tickets: number }[];
-  recent: {
-    id: number;
-    offered_at: string;
-    conversation_id: string;
-    persona: string;
-    trigger: string;
-    status: string;
-    topic: string | null;
-    ticket_id: string | null;
-    ticket_created_at: string | null;
-    event: string | null;
-  }[];
 };
 
+export type SupportRepeat = { topic: string | null; tickets: number; last_at: string; examples: string[] };
+export type ArticleSuggestion = { title: string; outline: string[] };
+export type Controls = {
+  switches: { name: string; label: string; help: string; enabled: boolean; updated_by: string | null }[];
+  history: AuditEntry[];
+};
+export type ActionCount = { day: string; action: string; actor_email: string; count: number };
+
+// The queries the Overview shows; the API has more.
+const SHOWN_INSIGHTS = ["most_asked_topics", "documentation_gaps", "most_cited_articles", "daily_health"]
+  .map((name) => `only=${name}`)
+  .join("&");
+
 class RetryLater extends Error {}
+
+export type SpendUse = "replies" | "analysis" | "event_pages" | "help_articles";
+export type ReplyStep = "writing" | "finding" | "question_check" | "fact_check" | "ticket_draft" | "history_summary";
+export type CostRow = { day: string; use: SpendUse; step: ReplyStep; model: string; calls: number; cost_usd: number };
+export type Spend = { total_usd: number; replies: number; reply_usd: number; rows: CostRow[] };
+
+export type SystemHealth = {
+  sync: { status: string; finished_at: string | null } | null;
+  failed_pages: { id: number; title: string }[];
+  tickets: { connected: boolean; enabled: boolean; sent: number; failed: number };
+};
 
 export class AdminApi {
   constructor(
@@ -329,14 +336,17 @@ export class AdminApi {
     private readonly actor: string,
   ) {}
 
+  /** Slow routes answer 202 first; the result is polled. */
+  private request<T>(path: string, init: RequestInit) {
+    return requestJob<T>(`${this.base}/v1/admin${path}`, init, (id) => `${this.base}/v1/admin/jobs/${id}`);
+  }
+
   private get<T>(path: string) {
-    return requestJson<T>(`${this.base}/v1/admin${path}`, {
-      headers: { Authorization: `Bearer ${this.token}` },
-    });
+    return this.request<T>(path, { headers: { Authorization: `Bearer ${this.token}` } });
   }
 
   private change<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown) {
-    return requestJson<T>(`${this.base}/v1/admin${path}`, {
+    return this.request<T>(path, {
       method,
       headers: {
         Authorization: `Bearer ${this.token}`,
@@ -352,21 +362,26 @@ export class AdminApi {
   }
 
   overview = (days: number) => this.get<Overview>(`/overview?days=${days}`);
-  insights = (days: number) => this.get<Insights>(`/insights?days=${days}`);
+  insights = (days: number) => this.get<Insights>(`/insights?days=${days}&${SHOWN_INSIGHTS}`);
   mode = () => this.get<ModeState>("/mode");
+  health = () => this.get<SystemHealth>("/health");
+  costs = (days: number) => this.get<Spend>(`/costs?days=${days}`);
   setMode = (mode: ServiceMode, reason: string) => this.change<ModeState>("PUT", "/mode", { mode, reason: reason || null });
 
   questionAnalysis = () => this.get<QuestionAnalysis | null>("/question-analysis");
   analyseQuestions = () => this.change<QuestionAnalysis>("POST", "/question-analysis");
 
   issues = () => this.get<Issue[]>("/issues");
+  raisedToSupport = () => this.get<SupportRepeat[]>("/issues/support");
+  suggestArticle = (id: number) => this.change<ArticleSuggestion>("POST", `/issues/${id}/suggestion`);
+  controls = () => this.get<Controls>("/controls");
+  setSwitch = (name: string, enabled: boolean) => this.change<Controls>("PUT", `/controls/switches/${name}`, { enabled });
   closeIssue = (id: number) => this.change<void>("POST", `/issues/${id}/close`);
 
-  queue(params: { state: string; reason?: string; topic?: string; persona?: string; days: number; cursor?: string | null }) {
+  queue(params: { state: string; reason?: string; topic?: string; days: number; cursor?: string | null }) {
     const query = new URLSearchParams({ state: params.state, days: String(params.days), limit: "40" });
     if (params.reason) query.set("reason", params.reason);
     if (params.topic) query.set("topic", params.topic);
-    if (params.persona) query.set("persona", params.persona);
     if (params.cursor) query.set("cursor", params.cursor);
     return this.get<Queue>(`/review-queue?${query}`);
   }
@@ -376,7 +391,7 @@ export class AdminApi {
   reopen = (turnId: string) => this.change<void>("DELETE", `/turns/${turnId}/review`);
 
   notices = () => this.get<Notice[]>("/notices");
-  addNotice = (notice: { body: string; scope_persona: string | null; scope_category_path: string | null; show_banner: boolean; expires_at: string }) =>
+  addNotice = (notice: { body: string; scope_category_path: string | null; show_banner: boolean; expires_at: string }) =>
     this.change<{ id: number }>("POST", "/notices", { ...notice, owner_email: this.actor });
   removeNotice = (id: number) => this.change<void>("DELETE", `/notices/${id}`);
 
@@ -397,6 +412,8 @@ export class AdminApi {
   refreshChallenge = (id: number) => this.change<RefreshOutcome>("POST", `/challenges/${id}/refresh`);
   reviewChallenge = (id: number, versionId: number, decision: "approve" | "reject", note: string) =>
     this.change<unknown>("POST", `/challenges/${id}/versions/${versionId}/${decision}`, { note: note || null });
+  setChallengeUpdates = (id: number, updates: string) =>
+    this.change<unknown>("PUT", `/challenges/${id}/updates`, { updates });
   setChallengeState = (id: number, state: Exclude<ChallengeState, "draft">) =>
     this.change<unknown>("PUT", `/challenges/${id}/state`, { state });
 
@@ -429,7 +446,9 @@ export class AdminApi {
     });
   }
 
-  erase = (userId: string) => this.change<Record<string, number>>("POST", "/erasures", { user_id: userId });
-  audit = (beforeId?: number | null) =>
-    this.get<{ items: AuditEntry[]; next_before_id: number | null }>(`/audit-log?limit=50${beforeId ? `&before_id=${beforeId}` : ""}`);
+  auditSummary = () => this.get<ActionCount[]>("/audit-log/summary");
+  audit = (beforeId?: number | null, day?: string) =>
+    this.get<{ items: AuditEntry[]; next_before_id: number | null }>(
+      `/audit-log?limit=50${beforeId ? `&before_id=${beforeId}` : ""}${day ? `&day=${day}` : ""}`,
+    );
 }

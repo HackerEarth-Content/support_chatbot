@@ -1,5 +1,5 @@
 // A daily line chart in SVG: one axis, 2px lines, recessive grid, crosshair + tooltip on hover and
-// on arrow keys, and a table view. Two series (p50/p90) are one hue, dark and light, the light one
+// on arrow keys, and a table for screen readers. Two series (p50/p90) are one hue, dark and light, the light one
 // dashed and both named at their line ends, so identity never rests on colour alone.
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
@@ -10,7 +10,6 @@ type Props = {
   labels: string[];
   series: Series[];
   format: (value: number) => string;
-  showTable: boolean;
   height?: number;
   integer?: boolean; // counts: whole-number gridlines only
 };
@@ -24,7 +23,7 @@ function niceMax(value: number): number {
   return step * power;
 }
 
-export function LineChart({ title, labels, series, format, showTable, height = 200, integer = false }: Props) {
+export function LineChart({ title, labels, series, format, height = 200, integer = false }: Props) {
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
   const [active, setActive] = useState<number | null>(null);
@@ -76,8 +75,7 @@ export function LineChart({ title, labels, series, format, showTable, height = 2
 
   return (
     <div className="chart" ref={frame}>
-      {!showTable && (
-        <svg
+      <svg
           width={width}
           height={height}
           role="img"
@@ -135,8 +133,7 @@ export function LineChart({ title, labels, series, format, showTable, height = 2
             onPointerLeave={() => setActive(null)}
           />
         </svg>
-      )}
-      {!showTable && active != null && (
+      {active != null && (
         <div
           id={tooltipId}
           className="chart-tooltip"
@@ -153,15 +150,15 @@ export function LineChart({ title, labels, series, format, showTable, height = 2
           ))}
         </div>
       )}
-      {showTable && (
-        <div className="table-scroll">
-          <table className="table">
-            <caption className="visually-hidden">{title}</caption>
+      {/* The same numbers for screen readers. */}
+        <div className="visually-hidden">
+          <table>
+            <caption>{title}</caption>
             <thead>
               <tr>
                 <th scope="col">Day</th>
                 {series.map((s) => (
-                  <th key={s.name} scope="col" className="num">
+                  <th key={s.name} scope="col" >
                     {s.name}
                   </th>
                 ))}
@@ -172,7 +169,7 @@ export function LineChart({ title, labels, series, format, showTable, height = 2
                 <tr key={label}>
                   <th scope="row">{label}</th>
                   {series.map((s) => (
-                    <td key={s.name} className="num">
+                    <td key={s.name}>
                       {s.values[i] == null ? "–" : format(s.values[i]!)}
                     </td>
                   ))}
@@ -181,7 +178,6 @@ export function LineChart({ title, labels, series, format, showTable, height = 2
             </tbody>
           </table>
         </div>
-      )}
     </div>
   );
 }

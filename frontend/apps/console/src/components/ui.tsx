@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { ApiError } from "@support/brand/http";
 import { AlertIcon } from "@support/brand/icons";
 
@@ -6,18 +6,15 @@ export function Panel({
   title,
   description,
   children,
-  tableToggle,
   actions,
   className = "",
 }: {
   title: string;
   description?: string;
-  children: ReactNode | ((showTable: boolean) => ReactNode);
-  tableToggle?: boolean;
+  children: ReactNode;
   actions?: ReactNode;
   className?: string;
 }) {
-  const [showTable, setShowTable] = useState(false);
   return (
     <section className={`panel ${className}`}>
       <header className="panel-head">
@@ -25,16 +22,9 @@ export function Panel({
           <h2>{title}</h2>
           {description && <p className="panel-description">{description}</p>}
         </div>
-        <div className="panel-actions">
-          {actions}
-          {tableToggle && (
-            <button type="button" className="btn-link" aria-pressed={showTable} onClick={() => setShowTable((v) => !v)}>
-              {showTable ? "Show chart" : "Show table"}
-            </button>
-          )}
-        </div>
+        {actions && <div className="panel-actions">{actions}</div>}
       </header>
-      {typeof children === "function" ? children(showTable) : children}
+      {children}
     </section>
   );
 }
@@ -79,19 +69,34 @@ export function Segmented<T extends string | number>({
   onChange,
 }: {
   label: string;
-  options: { value: T; label: string; count?: number }[];
+  options: { value: T; label: string; count?: number; glow?: boolean }[];
   value: T;
   onChange: (value: T) => void;
 }) {
   return (
-    <div className="segmented" role="radiogroup" aria-label={label}>
+    <div
+      className="segmented"
+      role="radiogroup"
+      aria-label={label}
+      // A radio group is one tab stop; the arrow keys move the choice.
+      onKeyDown={(event) => {
+        const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const next = (options.findIndex((o) => o.value === value) + step + options.length) % options.length;
+        onChange(options[next]!.value);
+        (event.currentTarget.children[next] as HTMLElement).focus();
+      }}
+    >
       {options.map((option) => (
         <button
           key={String(option.value)}
           type="button"
           role="radio"
           aria-checked={option.value === value}
+          tabIndex={option.value === value ? 0 : -1}
           className="segmented-option"
+          data-glow={option.glow || undefined}
           onClick={() => onChange(option.value)}
         >
           {option.label}

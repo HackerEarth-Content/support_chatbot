@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AdminApi, ConversationDetail, Verdict } from "../api";
 import { ErrorNote, Loading, Panel, Tag, errorMessage } from "../components/ui";
-import { OUTCOME_LABELS, VERDICT_LABELS, fmtDateTime, fmtSeconds, personaLabel, topicLabel } from "../format";
+import { OUTCOME_LABELS, VERDICT_LABELS, fmtDateTime, fmtSeconds, topicLabel } from "../format";
 import { useResource } from "../hooks";
 import { useLiveKey } from "../live";
 
@@ -30,8 +30,7 @@ export function Conversation({ api, id, focusTurn }: { api: AdminApi; id: string
           <h1>Conversation</h1>
           {detail.data && (
             <p className="page-lead">
-              {personaLabel(detail.data.persona)}
-              {detail.data.tenant_id ? ` at ${detail.data.tenant_id}` : ""}, started {fmtDateTime(detail.data.started_at)}
+              Started {fmtDateTime(detail.data.started_at)}
               {detail.data.handoff_ticket_id ? `. Handed to support as ticket ${detail.data.handoff_ticket_id}.` : "."}
             </p>
           )}
@@ -43,11 +42,7 @@ export function Conversation({ api, id, focusTurn }: { api: AdminApi; id: string
         <div className="conversation">
           <Panel title="Transcript" description="Names and contact details are removed before storage">
             {detail.data.messages.length === 0 ? (
-              <p className="empty-note">
-                {detail.data.persona === "community"
-                  ? "Candidates' messages are never stored. The replies' details are on the right."
-                  : "No messages stored for this conversation."}
-              </p>
+              <p className="empty-note">No messages stored for this conversation. The replies' details are on the right.</p>
             ) : (
               <ol className="transcript">
                 {detail.data.messages.map((m) => (

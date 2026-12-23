@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 /** Loads data for a page; `reload` re-runs it. Stale responses from earlier runs are dropped. */
-export function useResource<T>(load: () => Promise<T>, deps: unknown[]) {
+const lastLoaded = new Map<string, unknown>();
+
+/** `cacheKey`: show what was loaded last time at once, and refresh it behind. */
+export function useResource<T>(load: () => Promise<T>, deps: unknown[], cacheKey?: string) {
   const [state, setState] = useState<{ data: T | null; error: unknown; loading: boolean }>({
-    data: null,
+    data: cacheKey ? ((lastLoaded.get(cacheKey) as T | undefined) ?? null) : null,
     error: null,
     loading: true,
   });
@@ -12,7 +15,10 @@ export function useResource<T>(load: () => Promise<T>, deps: unknown[]) {
     let live = true;
     setState((s) => ({ ...s, loading: true, error: null }));
     load().then(
-      (data) => live && setState({ data, error: null, loading: false }),
+      (data) => {
+        if (cacheKey) lastLoaded.set(cacheKey, data);
+        if (live) setState({ data, error: null, loading: false });
+      },
       (error) => live && setState((s) => ({ data: s.data, error, loading: false })),
     );
     return () => {

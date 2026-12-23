@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { AdminApi } from "../api";
 import { ErrorNote, Loading, Panel, Tag, errorMessage } from "../components/ui";
-import { fmtDateTime, personaLabel } from "../format";
+import { fmtDateTime } from "../format";
 import { useResource } from "../hooks";
 import { useLiveKey } from "../live";
 
@@ -19,7 +19,6 @@ export function Notices({ api }: { api: AdminApi }) {
   const changes = useLiveKey();
   const notices = useResource(() => api.notices(), [api, changes]);
   const [body, setBody] = useState("");
-  const [audience, setAudience] = useState("");
   const [category, setCategory] = useState("");
   const [hours, setHours] = useState(24);
   const [banner, setBanner] = useState(false);
@@ -48,7 +47,6 @@ export function Notices({ api }: { api: AdminApi }) {
       () =>
         api.addNotice({
           body: body.trim(),
-          scope_persona: audience || null,
           scope_category_path: category.trim() || null,
           show_banner: banner,
           expires_at: new Date(Date.now() + hours * 3_600_000).toISOString(),
@@ -60,8 +58,7 @@ export function Notices({ api }: { api: AdminApi }) {
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Pinned notices</p>
-          <h1>Tell the assistant what's happening</h1>
+          <h1>Pinned notices</h1>
           <p className="page-lead">
             The assistant uses a notice when a question is related to it, until it expires: an outage, a known bug, a
             policy change not yet in the help centre. Add a banner when everyone should see it without asking.
@@ -98,15 +95,6 @@ export function Notices({ api }: { api: AdminApi }) {
             </span>
           </div>
           <div className="field-row">
-            <div className="field">
-              <label htmlFor="notice-audience">Audience</label>
-              <select id="notice-audience" value={audience} onChange={(e) => setAudience(e.target.value)}>
-                <option value="">Everyone</option>
-                <option value="recruiter">Recruiters</option>
-                <option value="admin">Customer admins</option>
-                <option value="community">Candidates</option>
-              </select>
-            </div>
             <div className="field">
               <label htmlFor="notice-hours">Expires after</label>
               <select id="notice-hours" value={hours} onChange={(e) => setHours(Number(e.target.value))}>
@@ -151,7 +139,6 @@ export function Notices({ api }: { api: AdminApi }) {
             <li key={n.id} className="notice">
               <p className="notice-body">{n.body}</p>
               <div className="notice-meta">
-                <Tag>{n.scope_persona ? personaLabel(n.scope_persona) : "Everyone"}</Tag>
                 {n.show_banner && <Tag tone="warning">Banner in chat</Tag>}
                 {n.scope_category_path && <Tag>{n.scope_category_path}</Tag>}
                 <span>

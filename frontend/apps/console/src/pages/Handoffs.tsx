@@ -1,24 +1,31 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { AdminApi, HandoffGroup, HandoffReport } from "../api";
 import { LineChart } from "../components/LineChart";
-import { ErrorNote, Loading, Panel, Segmented, Tag } from "../components/ui";
-import { fmtCount, fmtDateTime, fmtDay, fmtPct, topicLabel } from "../format";
+import { ErrorNote, Loading, Panel, Segmented } from "../components/ui";
+import { fmtCount, fmtDay, fmtPct, topicLabel } from "../format";
 import { useResource } from "../hooks";
 import { useLiveKey } from "../live";
 
-const TRIGGER_LABEL: Record<string, string> = {
-  action_request: "Asked support to do something (rule)",
-  asked_for_human: "Asked for a person (rule)",
-  no_answer: "Bot couldn't answer",
-  user_button: "Pressed “Talk to a person”",
+const topic = (row: { topic: string | null }) => (row.topic ? topicLabel(row.topic) : "Not known");
+
+const MEANING = {
+  pointed: "The assistant pointed the candidate to support. It may also have answered the question.",
+  opened: "The candidate saw the ticket form.",
+  tickets: "The candidate sent the form and a HubSpot ticket was created.",
+  failed: "The candidate sent the form, but HubSpot did not create the ticket.",
+  unanswered: "The help centre had no answer, so the assistant offered a person.",
+  staff: "The candidate asked for a person, or for something only your team can do, such as a retest.",
 };
-const STATUS_LABEL: Record<string, string> = {
-  offered: "Offered, not opened",
-  drafted: "Form opened, not sent",
-  ticket_created: "Ticket created",
-  failed: "Ticket failed",
-};
-const PERSONA_LABEL: Record<string, string> = { community: "Candidate", recruiter: "Recruiter", admin: "Admin" };
+
+/** A label that explains itself on hover or keyboard focus. */
+function Hint({ text, children }: { text: string; children: ReactNode }) {
+  return (
+    <span className="hint" tabIndex={0}>
+      {children}
+      <span className="hint-text" role="tooltip">{text}</span>
+    </span>
+  );
+}
 
 function Breakdown<T extends HandoffGroup>({ rows, label, name }: { rows: T[]; label: string; name: (row: T) => string }) {
   if (rows.length === 0) return <p className="empty-note">None in this period.</p>;
@@ -28,10 +35,8 @@ function Breakdown<T extends HandoffGroup>({ rows, label, name }: { rows: T[]; l
         <thead>
           <tr>
             <th scope="col">{label}</th>
-            <th scope="col" className="num">Offered</th>
-            <th scope="col" className="num">Form opened</th>
-            <th scope="col" className="num">Tickets</th>
-            <th scope="col" className="num">Failed</th>
+            <th scope="col" className="num"><Hint text={MEANING.pointed}>Pointed to support</Hint></th>
+            <th scope="col" className="num"><Hint text={MEANING.tickets}>Tickets raised</Hint></th>
           </tr>
         </thead>
         <tbody>
@@ -39,9 +44,10 @@ function Breakdown<T extends HandoffGroup>({ rows, label, name }: { rows: T[]; l
             <tr key={name(row)}>
               <th scope="row">{name(row)}</th>
               <td className="num">{fmtCount(row.offered)}</td>
-              <td className="num">{fmtCount(row.drafted)}</td>
-              <td className="num">{fmtCount(row.tickets)}</td>
-              <td className="num">{fmtCount(row.failed)}</td>
+              <td className="num">
+                {fmtCount(row.tickets)}
+                {row.failed > 0 && <span className="failed"> ({fmtCount(row.failed)} failed)</span>}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -50,29 +56,26 @@ function Breakdown<T extends HandoffGroup>({ rows, label, name }: { rows: T[]; l
   );
 }
 
-function Kpi({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="kpi">
-      <p className="kpi-label">{label}</p>
-      <p className="kpi-value">{value}</p>
-      {note && <p className="kpi-note">{note}</p>}
-    </div>
-  );
-}
-
 function Summary({ report }: { report: HandoffReport }) {
   const opened = report.offered ? Math.round((100 * report.drafted) / report.offered) : null;
+  const facts: [string, string, string, string][] = [
+    ["Tickets raised", MEANING.tickets, fmtCount(report.tickets), `${fmtPct(report.ticket_rate_pct)}% of ${fmtCount(report.conversations)} conversations`],
+    ["Pointed to support", MEANING.pointed, fmtCount(report.offered), "By a rule, a missing answer or the button"],
+    ["Form opened", MEANING.opened, fmtCount(report.drafted), opened === null ? "" : `${opened}% of those`],
+    ...(report.failed > 0
+      ? [["Tickets failed", MEANING.failed, fmtCount(report.failed), "HubSpot did not create them"] as [string, string, string, string]]
+      : []),
+  ];
   return (
-    <section className="kpis" aria-label={`Last ${report.days} days`}>
-      <Kpi
-        label="Tickets to support"
-        value={fmtCount(report.tickets)}
-        note={`${fmtPct(report.ticket_rate_pct)}% of ${fmtCount(report.conversations)} conversations`}
-      />
-      <Kpi label="Handoffs offered" value={fmtCount(report.offered)} note="By a rule, a missing answer or the button" />
-      <Kpi label="Form opened" value={fmtCount(report.drafted)} note={opened === null ? undefined : `${opened}% of offers`} />
-      <Kpi label="Tickets failed" value={fmtCount(report.failed)} note="HubSpot did not create them" />
-    </section>
+    <dl className="facts" aria-label={`Last ${report.days} days`}>
+      {facts.map(([label, meaning, value, note]) => (
+        <div key={label} data-alert={label === "Tickets failed"}>
+          <dt><Hint text={meaning}>{label}</Hint></dt>
+          <dd>{value}</dd>
+          <dd className="facts-note">{note}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -86,12 +89,11 @@ export function Handoffs({ api }: { api: AdminApi }) {
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Support</p>
-          <h1>Handoffs to the support team</h1>
+          <h1>Handoffs</h1>
           <p className="page-lead">
-            Every time the assistant sent someone towards a person: why, about what, and whether it became a ticket.
-            Requests for a person and actions only staff can take go to support by rule, without an answer from the
-            bot. No message text is kept here.
+            Every time the assistant pointed someone to support: about what, and whether it became a ticket.
+            Requests for a person open the ticket form straight away. Actions only staff can take get an answer first,
+            then the form. No message text is kept here.
           </p>
         </div>
         <Segmented label="Period" value={days} onChange={setDays} options={[7, 30, 90].map((value) => ({ value, label: `${value} days` }))} />
@@ -101,72 +103,28 @@ export function Handoffs({ api }: { api: AdminApi }) {
       {data && (
         <>
           <Summary report={data} />
-          <Panel title="Per day" tableToggle>
-            {(showTable) => (
-              <LineChart
-                title="Handoffs per day"
-                labels={data.daily.map((row) => fmtDay(row.day))}
-                series={[
-                  { name: "Tickets", values: data.daily.map((row) => row.tickets), tone: "strong" },
-                  { name: "Offered", values: data.daily.map((row) => row.offered), tone: "soft" },
-                ]}
-                format={fmtCount}
-                showTable={showTable}
-                integer
-              />
-            )}
-          </Panel>
-          <Panel title="Why" description="What sent the conversation to support.">
-            <Breakdown rows={data.by_trigger} label="Reason" name={(row) => TRIGGER_LABEL[row.trigger] ?? row.trigger} />
-          </Panel>
-          <Panel title="About what" description="The topic of the message that led to the handoff.">
-            <Breakdown rows={data.by_topic} label="Topic" name={(row) => (row.topic ? topicLabel(row.topic) : "Not known")} />
-          </Panel>
+          <div className="handoff-about">
+            <Panel title="About what: the bot couldn't answer" description={MEANING.unanswered}>
+              <Breakdown rows={data.about_unanswered} label="Topic" name={topic} />
+            </Panel>
+            <Panel title="About what: needs staff action" description={MEANING.staff}>
+              <Breakdown rows={data.about_staff} label="Topic" name={topic} />
+            </Panel>
+          </div>
           <Panel title="Which event" description="Handoffs from a challenge page or about a tracked event.">
             <Breakdown rows={data.by_event} label="Event" name={(row) => row.event} />
           </Panel>
-          <Panel title="Who">
-            <Breakdown rows={data.by_persona} label="User" name={(row) => PERSONA_LABEL[row.persona] ?? row.persona} />
-          </Panel>
-          <Panel title="Latest" description="The 50 newest in this period.">
-            {data.recent.length === 0 ? (
-              <p className="empty-note">None in this period.</p>
-            ) : (
-              <div className="table-scroll">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th scope="col">When</th>
-                      <th scope="col">Reason</th>
-                      <th scope="col">Topic</th>
-                      <th scope="col">Status</th>
-                      <th scope="col">HubSpot ticket</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.recent.map((row) => (
-                      <tr key={row.id}>
-                        <th scope="row">
-                          {fmtDateTime(row.offered_at)}
-                          <span className="cell-sub">
-                            {PERSONA_LABEL[row.persona] ?? row.persona}
-                            {row.event && ` · ${row.event}`}
-                          </span>
-                        </th>
-                        <td>{TRIGGER_LABEL[row.trigger] ?? row.trigger}</td>
-                        <td>{row.topic ? topicLabel(row.topic) : "Not known"}</td>
-                        <td>
-                          <Tag tone={row.status === "ticket_created" ? "success" : row.status === "failed" ? "error" : "neutral"}>
-                            {STATUS_LABEL[row.status] ?? row.status}
-                          </Tag>
-                        </td>
-                        <td className="mono">{row.ticket_id ?? "–"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+          <Panel title="Per day">
+            <LineChart
+              title="Handoffs per day"
+              labels={data.daily.map((row) => fmtDay(row.day))}
+              series={[
+                { name: "Tickets", values: data.daily.map((row) => row.tickets), tone: "strong" },
+                { name: "Pointed to support", values: data.daily.map((row) => row.offered), tone: "soft" },
+              ]}
+              format={fmtCount}
+              integer
+            />
           </Panel>
         </>
       )}

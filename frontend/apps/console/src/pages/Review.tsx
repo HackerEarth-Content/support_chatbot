@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AdminApi, Queue, QueueItem, Reason } from "../api";
 import { ErrorNote, Loading, Segmented, Tag } from "../components/ui";
 import { useLiveKey } from "../live";
-import { REASON_LABELS, VERDICT_LABELS, fmtAgo, personaLabel, topicLabel } from "../format";
+import { REASON_LABELS, VERDICT_LABELS, fmtAgo, topicLabel } from "../format";
 
 const STATES = [
   { value: "open", label: "No verdict" },
@@ -14,7 +14,6 @@ const REASONS = Object.keys(REASON_LABELS) as Reason[];
 export function Review({ api, initialReason, topic }: { api: AdminApi; initialReason: string | null; topic: string | null }) {
   const [state, setState] = useState<"open" | "reviewed" | "all">("open");
   const [reason, setReason] = useState<Reason | "">(REASONS.find((r) => r === initialReason) ?? "");
-  const [persona, setPersona] = useState("");
   const [pages, setPages] = useState<Queue[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -23,7 +22,7 @@ export function Review({ api, initialReason, topic }: { api: AdminApi; initialRe
 
   // A filter change shows the loading state; a background refresh swaps the list in place, and
   // waits while older pages are open so the list never shrinks under the reader.
-  const filters = `${state}|${reason}|${persona}|${version}`;
+  const filters = `${state}|${reason}|${version}`;
   const shown = useRef({ filters: "", pages: 0 });
   useEffect(() => {
     const background = shown.current.filters === filters;
@@ -33,7 +32,7 @@ export function Review({ api, initialReason, topic }: { api: AdminApi; initialRe
       setLoading(true);
       setError(null);
     }
-    api.queue({ state, reason: reason || undefined, topic: topic ?? undefined, persona: persona || undefined, days: 30 }).then(
+    api.queue({ state, reason: reason || undefined, topic: topic ?? undefined, days: 30 }).then(
       (page) => {
         if (!live) return;
         shown.current = { filters, pages: 1 };
@@ -45,14 +44,14 @@ export function Review({ api, initialReason, topic }: { api: AdminApi; initialRe
     return () => {
       live = false;
     };
-  }, [api, state, reason, topic, persona, version, changes, filters]);
+  }, [api, state, reason, topic, version, changes, filters]);
 
   const more = async () => {
     const cursor = pages.at(-1)?.next_cursor;
     if (!cursor) return;
     setLoading(true);
     try {
-      const page = await api.queue({ state, reason: reason || undefined, topic: topic ?? undefined, persona: persona || undefined, days: 30, cursor });
+      const page = await api.queue({ state, reason: reason || undefined, topic: topic ?? undefined, days: 30, cursor });
       setPages((all) => [...all, page]);
       shown.current.pages += 1;
     } catch (e) {
@@ -82,15 +81,6 @@ export function Review({ api, initialReason, topic }: { api: AdminApi; initialRe
 
       <div className="filters">
         <Segmented label="Show" options={STATES.map((s) => ({ ...s }))} value={state} onChange={setState} />
-        <label className="select">
-          <span className="visually-hidden">Audience</span>
-          <select value={persona} onChange={(e) => setPersona(e.target.value)}>
-            <option value="">All audiences</option>
-            <option value="recruiter">Recruiters</option>
-            <option value="admin">Customer admins</option>
-            <option value="community">Candidates</option>
-          </select>
-        </label>
         {topic && (
           <a className="btn-link" href="#/review/replies">
             Show every topic
@@ -117,7 +107,7 @@ export function Review({ api, initialReason, topic }: { api: AdminApi; initialRe
           <p>
             {state === "open"
               ? "Nothing without a verdict in the last 30 days."
-              : "Try another reason or audience."}
+              : "Try another reason."}
           </p>
         </div>
       ) : (
@@ -152,13 +142,9 @@ function QueueRow({ item }: { item: QueueItem }) {
           </div>
           <p className="queue-title">
             {topicLabel(item.topic)}
-            <span className="queue-meta">
-              {personaLabel(item.persona)}
-              {item.tenant_id ? `, ${item.tenant_id}` : ""}
-            </span>
           </p>
           {item.comment && <p className="queue-comment">"{item.comment}"</p>}
-          {!item.has_transcript && <p className="queue-hint">Candidate: details only, no transcript stored</p>}
+          {!item.has_transcript && <p className="queue-hint">Details only: no transcript stored</p>}
         </div>
         <time className="queue-time" dateTime={item.created_at}>
           {fmtAgo(item.created_at)}

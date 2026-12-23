@@ -5,11 +5,12 @@ import type {
   Insights,
   ModeState,
   Overview as OverviewData,
+  SystemHealth,
 } from "../api";
 import { Asking } from "../components/Asking";
+import { Donut } from "../components/Donut";
 import { LineChart } from "../components/LineChart";
 import { Sparkline } from "../components/Sparkline";
-import { changeOf, type Change } from "../components/StatFrame";
 import { ErrorNote, Loading, Panel, Segmented } from "../components/ui";
 import {
   ACTION_LABELS,
@@ -17,7 +18,6 @@ import {
   fmtAgo,
   fmtCount,
   fmtDay,
-  fmtPct,
   fmtSeconds,
   fmtUsd,
   topicLabel,
@@ -100,12 +100,13 @@ function OverviewBody({
   const { pulse } = useLive();
   const now = pulse?.now ?? overview.now;
   const mode = pulse?.mode ?? overview.mode;
-  const { current, previous } = overview;
+  const { current, spend } = overview;
   const daily = fillDays(insights.daily_health, days);
   const series = (key: string) =>
     daily.rows.map((r) => (r == null ? null : num(r, key)));
   const counts = (key: string) =>
     daily.rows.map((r) => (r == null ? 0 : (num(r, key) ?? 0)));
+  const spendByDay = dayKeys(days).map((day) => spend.rows.reduce((sum, r) => (r.day === day ? sum + r.cost_usd : sum), 0));
 
   return (
     <>
@@ -116,53 +117,13 @@ function OverviewBody({
             <Kpi
               label="Conversations"
               value={fmtCount(current.conversations)}
-              change={changeOf(current.conversations, previous.conversations, {
-                unit: "pct",
-                higherIsBetter: true,
-                days,
-              })}
-              note={`${plural(current.turns, "reply", "replies")}, ${fmtCount(current.candidate_turns)} to candidates`}
+              note={plural(current.turns, "reply", "replies")}
               trend={counts("turns")}
-            />
-            <Kpi
-              label="Answered with a source"
-              value={fmtPct(current.answered_pct)}
-              unit="%"
-              change={changeOf(current.answered_pct, previous.answered_pct, {
-                unit: "pts",
-                higherIsBetter: true,
-                days,
-              })}
-              note={
-                current.not_covered_pct
-                  ? `${fmtPct(current.not_covered_pct)}% weren't covered`
-                  : "Every question had an article or a notice"
-              }
-            />
-            <Kpi
-              label="Said it solved their issue"
-              value={fmtPct(current.resolved_pct)}
-              unit="%"
-              change={changeOf(current.resolved_pct, previous.resolved_pct, {
-                unit: "pts",
-                higherIsBetter: true,
-                days,
-              })}
-              note={
-                current.resolved + current.not_resolved === 0
-                  ? "No one has said yes or no yet"
-                  : `${fmtCount(current.resolved)} yes, ${fmtCount(current.not_resolved)} no; ${fmtPct(current.response_pct)}% of conversations answered`
-              }
             />
             <Kpi
               label="Time to first words"
               value={fmtSeconds(current.first_text_p50_ms)}
               unit="s"
-              change={changeOf(
-                current.first_text_p50_ms,
-                previous.first_text_p50_ms,
-                { unit: "s", higherIsBetter: false, days },
-              )}
               note={
                 current.first_text_p90_ms == null
                   ? "Median"
@@ -170,40 +131,19 @@ function OverviewBody({
               }
               trend={series("first_text_p50_ms")}
             />
-            <Kpi
-              label="Model spend"
-              value={fmtUsd(current.cost_usd)}
-              change={changeOf(current.cost_usd, previous.cost_usd, {
-                unit: "pct",
-                higherIsBetter: false,
-                days,
-              })}
-              note={
-                current.cost_per_resolved_usd == null
-                  ? "No solved conversations to price yet"
-                  : `${fmtUsd(current.cost_per_resolved_usd)} per solved conversation`
-              }
-              trend={counts("cost_usd")}
-            />
+            <Kpi label="Model spend" value={fmtUsd(spend.total_usd)} />
             <Kpi
               label="Handed to support"
               value={fmtCount(current.handoffs)}
-              change={changeOf(current.handoffs, previous.handoffs, {
-                unit: "pct",
-                higherIsBetter: false,
-                days,
-              })}
               note={`Out of ${plural(current.conversations, "conversation", "conversations")}`}
             />
           </section>
         </div>
-        <div className="overview-column">
-          <Attention
-            mode={mode}
-            now={now}
-            status={status}
-          />
-          <RecentChanges status={status} />
+        <div className="overview-side">
+          <div>
+            <Attention mode={mode} now={now} status={status} />
+            <Health api={api} />
+          </div>
         </div>
       </div>
 
@@ -211,12 +151,14 @@ function OverviewBody({
 
       <Endings endings={overview.endings} />
 
-      <Trends labels={daily.labels} series={series} counts={counts} />
+      <Trends labels={daily.labels} series={series} counts={counts} spend={spendByDay} />
 
       <div className="overview-split">
         <Topics insights={insights} />
         <CitedArticles rows={insights.most_cited_articles} />
       </div>
+
+      <RecentChanges status={status} />
     </>
   );
 }
@@ -360,6 +302,14 @@ function Attention({
       href: "#/review/replies?reason=failed",
       action: "See the replies",
     });
+  if (now.failed_tickets_last_day > 0)
+    items.push({
+      tone: "error",
+      title: `${plural(now.failed_tickets_last_day, "support ticket", "support tickets")} failed in the last day`,
+      detail: "HubSpot did not create them. The candidate was asked to retry.",
+      href: "#/handoffs",
+      action: "Open handoffs",
+    });
   const cap = mode.daily_spend_cap_usd;
   if (cap && mode.spent_today_usd >= cap * 0.7 && mode.mode === "normal")
     items.push({
@@ -378,7 +328,7 @@ function Attention({
       href: "#/knowledge",
       action: "Open help centre",
     });
-  for (const issue of status?.issues.slice(0, 4) ?? [])
+  for (const issue of status?.issues ?? [])
     items.push({
       key: `issue-${issue.id}`,
       tone: issue.conversation_id ? "error" : "warning",
@@ -389,16 +339,8 @@ function Attention({
       ]
         .filter(Boolean)
         .join(", "),
-      href: "#/review",
-      action: "Open issues",
-    });
-  if (status && status.issues.length > 4)
-    items.push({
-      tone: "info",
-      title: `${status.issues.length - 4} more open ${status.issues.length === 5 ? "issue" : "issues"}`,
-      detail: "",
-      href: "#/review",
-      action: "Open issues",
+      href: `#/review?issue=${issue.id}`,
+      action: "Open issue",
     });
   const soon =
     status?.notices.filter(
@@ -437,8 +379,79 @@ function Attention({
           ))}
         </ul>
       )}
+      {!!status?.issues.length && (
+        <a className="btn-link" href="#/review">
+          Open Issues ({status.issues.length})
+        </a>
+      )}
     </section>
   );
+}
+
+/* The jobs that run unwatched: each line turns amber when it needs a person. */
+function Health({ api }: { api: AdminApi }) {
+  const refresh = useLiveKey(12);
+  const { data, error, reload } = useResource(() => api.health(), [api, refresh]);
+  const rows = data && healthRows(data);
+  return (
+    <section className="panel attention system-health" aria-labelledby="health-title">
+      <h2 id="health-title">System health</h2>
+      {error != null && <ErrorNote error={error} onRetry={reload} />}
+      {rows ? (
+        <dl className="health">
+          {rows.map((row) => (
+            <div key={row.label} data-ok={row.ok}>
+              <dt>{row.label}</dt>
+              <dd>{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        error == null && <Loading />
+      )}
+    </section>
+  );
+}
+
+function healthRows({ sync, failed_pages, tickets }: SystemHealth) {
+  const age = sync?.finished_at ? Date.now() - new Date(sync.finished_at).getTime() : Infinity;
+  const synced = !!sync && !["failed", "rejected"].includes(sync.status) && age < 24 * 3_600_000;
+  return [
+    {
+      label: "Help centre sync",
+      ok: synced,
+      value: !sync?.finished_at ? "Has not run yet" : (
+        <a href="#/knowledge">
+          {synced ? "Checked" : sync.status === "failed" || sync.status === "rejected" ? `Last run ${sync.status}` : "Last ran"} {fmtAgo(sync.finished_at)}
+        </a>
+      ),
+    },
+    {
+      label: "Event pages",
+      ok: failed_pages.length === 0,
+      value:
+        failed_pages.length === 0
+          ? "All read on their last check"
+          : failed_pages.map((page) => (
+              <a key={page.id} className="health-link" href={`#/challenges/${page.id}`}>
+                Could not read {page.title}
+              </a>
+            )),
+    },
+    {
+      label: "Support tickets, last 7 days",
+      ok: tickets.enabled && tickets.connected && tickets.failed === 0,
+      value: !tickets.enabled ? (
+        <a href="#/settings">Sending to support is switched off</a>
+      ) : !tickets.connected ? (
+        "HubSpot is not connected, so tickets cannot be created"
+      ) : (
+        <a href="#/handoffs">
+          {fmtCount(tickets.sent)} sent, {fmtCount(tickets.failed)} failed
+        </a>
+      ),
+    },
+  ];
 }
 
 /* KPI tile */
@@ -447,14 +460,12 @@ function Kpi({
   label,
   value,
   unit,
-  change,
   note,
   trend,
 }: {
   label: string;
   value: string;
   unit?: string;
-  change: Change | null;
   note?: string;
   trend?: (number | null)[];
 }) {
@@ -464,19 +475,6 @@ function Kpi({
       <p className="kpi-value">
         {value}
         {unit && value !== "–" && <span className="kpi-unit">{unit}</span>}
-      </p>
-      <p
-        className="kpi-change"
-        data-good={
-          change == null || change.good === null
-            ? "neutral"
-            : String(change.good)
-        }
-      >
-        {change?.up != null && (
-          <span aria-hidden="true">{change.up ? "▲" : "▼"} </span>
-        )}
-        {change ? sentence(change.text) : "Nothing to compare with yet"}
       </p>
       {note && <p className="kpi-note">{note}</p>}
       {trend && <Sparkline values={trend} />}
@@ -498,10 +496,12 @@ function Trends({
   labels,
   series,
   counts,
+  spend,
 }: {
   labels: string[];
   series: (key: string) => (number | null)[];
   counts: (key: string) => number[];
+  spend: number[];
 }) {
   const [metric, setMetric] = useState<Metric>("turns");
   const config = {
@@ -544,7 +544,7 @@ function Trends({
       title: "Model spend per day, US dollars",
       format: (v: number) => `$${v.toFixed(v >= 10 ? 0 : 2)}`,
       series: [
-        { name: "Spend", tone: "strong" as const, values: counts("cost_usd") },
+        { name: "Spend", tone: "strong" as const, values: spend },
       ],
     },
   }[metric];
@@ -552,7 +552,6 @@ function Trends({
     <Panel
       title="Trends"
       description={config.title}
-      tableToggle
       actions={
         <Segmented
           label="Metric"
@@ -562,17 +561,14 @@ function Trends({
         />
       }
     >
-      {(table) => (
-        <LineChart
-          title={config.title}
-          labels={labels}
-          showTable={table}
-          format={config.format}
-          series={config.series}
-          integer={"integer" in config}
-          height={240}
-        />
-      )}
+      <LineChart
+        title={config.title}
+        labels={labels}
+        format={config.format}
+        series={config.series}
+        integer={"integer" in config}
+        height={240}
+      />
     </Panel>
   );
 }
@@ -581,37 +577,33 @@ function Trends({
 
 function RecentChanges({ status }: { status: OpsStatus | null }) {
   return (
-    <Panel
-      title="Recent changes"
-      description="Who changed what in this console"
-      actions={
-        <a className="btn-link" href="#/audit">
-          Audit log
-        </a>
-      }
-    >
-      {status == null ? (
-        <Loading />
-      ) : status.recent.length === 0 ? (
-        <p className="empty-note">No changes recorded yet.</p>
-      ) : (
+    <details className="panel recent">
+      <summary>
+        <h2>Recent changes</h2>
+        <span className="panel-description">
+          {status == null
+            ? "Loading"
+            : status.recent[0]
+              ? `Last: ${ACTION_LABELS[status.recent[0].action] ?? status.recent[0].action}, ${fmtAgo(status.recent[0].created_at)}`
+              : "No changes recorded yet"}
+        </span>
+      </summary>
+      {status != null && status.recent.length > 0 && (
         <ol className="activity">
           {status.recent.map((entry) => (
             <li key={entry.id}>
-              <span className="activity-what">
-                {ACTION_LABELS[entry.action] ?? entry.action}
-              </span>
+              <span className="activity-what">{ACTION_LABELS[entry.action] ?? entry.action}</span>
               <span className="activity-meta">
-                {entry.actor_email},{" "}
-                <time dateTime={entry.created_at}>
-                  {fmtAgo(entry.created_at)}
-                </time>
+                {entry.actor_email}, <time dateTime={entry.created_at}>{fmtAgo(entry.created_at)}</time>
               </span>
             </li>
           ))}
         </ol>
       )}
-    </Panel>
+      <a className="btn-link" href="#/audit">
+        Audit log
+      </a>
+    </details>
   );
 }
 
@@ -647,42 +639,7 @@ function Endings({ endings }: { endings: OverviewData["endings"] }) {
       {total === 0 ? (
         <p className="empty-note">No questions in this period.</p>
       ) : (
-        <div className="table-scroll">
-          <table className="table endings">
-            <thead>
-              <tr>
-                <th scope="col">Ending</th>
-                <th scope="col">Conversations</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ENDINGS.map(({ key, label, how }) => {
-                const share = (endings[key] / total) * 100;
-                return (
-                  <tr key={key}>
-                    <th scope="row">
-                      {label}
-                      <span className="cell-sub">{how}</span>
-                    </th>
-                    <td>
-                      <span className="topic-bar">
-                        <span className="topic-track" aria-hidden="true">
-                          {share > 0 && <span style={{ width: `${share}%` }} />}
-                        </span>
-                        <span className="topic-count">
-                          {fmtCount(endings[key])}{" "}
-                          <span className="topic-share">
-                            {share.toFixed(0)}%
-                          </span>
-                        </span>
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <Donut unit="conversations" slices={ENDINGS.map((e) => ({ ...e, value: endings[e.key] }))} />
       )}
       {endings.no_question > 0 && (
         <p className="empty-note">
@@ -700,18 +657,15 @@ function Topics({ insights }: { insights: Insights }) {
   const gaps = new Map(
     insights.documentation_gaps.map((r) => [
       String(r.topic),
-      Number(r.not_covered),
+      Number(r.not_covered_pct),
     ]),
-  );
-  const weak = new Map(
-    insights.weakest_topics.map((r) => [String(r.topic), Number(r.weak_pct)]),
   );
   const rows = insights.most_asked_topics.slice(0, 8);
   const max = Math.max(1, ...rows.map((r) => Number(r.turns)));
   return (
     <Panel
       title="Topics"
-      description="What people ask about, and where answers fall short"
+      description="What people ask about, and the share of each topic that is not covered"
     >
       {rows.length === 0 ? (
         <p className="empty-note">No questions in this period.</p>
@@ -725,16 +679,12 @@ function Topics({ insights }: { insights: Insights }) {
                 <th scope="col" className="num">
                   Not covered
                 </th>
-                <th scope="col" className="num">
-                  Went badly
-                </th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => {
                 const topic = String(r.topic);
                 const notCovered = gaps.get(topic) ?? 0;
-                const weakPct = weak.get(topic) ?? 0;
                 return (
                   <tr key={topic}>
                     <th scope="row">{topicLabel(topic)}</th>
@@ -756,10 +706,7 @@ function Topics({ insights }: { insights: Insights }) {
                       </span>
                     </td>
                     <td className="num" data-alert={notCovered > 0}>
-                      {fmtCount(notCovered)}
-                    </td>
-                    <td className="num" data-alert={weakPct >= 20}>
-                      {weakPct > 0 ? `${weakPct.toFixed(0)}%` : "–"}
+                      {notCovered > 0 && notCovered < 1 ? "<1%" : `${notCovered.toFixed(0)}%`}
                     </td>
                   </tr>
                 );
@@ -816,9 +763,11 @@ const num = (row: Row, key: string) =>
   row[key] == null ? null : Number(row[key]);
 const plural = (n: number, one: string, many: string) =>
   `${fmtCount(n)} ${n === 1 ? one : many}`;
-const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const truncate = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+/** The period's dates as the API names them, oldest first (UTC). */
+const dayKeys = (days: number) => Array.from({ length: days }, (_, i) => new Date(Date.now() - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10));
 
 /** Every day of the period, oldest first (UTC, as the API buckets); a day with no replies is null. */
 export function fillDays(

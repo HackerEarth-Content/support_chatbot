@@ -37,8 +37,7 @@ export function Knowledge({ api, prefillBlock }: { api: AdminApi; prefillBlock: 
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Help centre</p>
-          <h1>What the assistant reads</h1>
+          <h1>Help centre</h1>
           <p className="page-lead">
             The assistant answers from a snapshot of the help centre, synced on a schedule. Roll back a bad sync, or
             block one article; both apply to the next message.

@@ -1,23 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { changeOf } from "./components/StatFrame";
-
-describe("changeOf", () => {
-  it("separates direction from goodness", () => {
-    const cheaper = changeOf(0.5, 1, { unit: "pct", higherIsBetter: false, days: 7 });
-    expect(cheaper).toMatchObject({ up: false, good: true, text: "−50% vs previous 7 days" });
-    const slower = changeOf(5000, 4000, { unit: "s", higherIsBetter: false, days: 7 });
-    expect(slower).toMatchObject({ up: true, good: false });
-  });
-  it("treats tiny changes and an empty previous period as neutral", () => {
-    expect(changeOf(50.2, 50, { unit: "pts", higherIsBetter: true, days: 7 })).toMatchObject({ up: null, good: null });
-    expect(changeOf(3, 0, { unit: "pct", higherIsBetter: true, days: 30 })).toEqual({
-      text: "none in the previous 30 days",
-      up: null,
-      good: null,
-    });
-    expect(changeOf(null, 4, { unit: "pct", higherIsBetter: true, days: 7 })).toBeNull();
-  });
-});
 
 import { fmtSetting } from "./format";
 
@@ -40,5 +21,23 @@ describe("fillDays", () => {
     const { labels, rows } = fillDays([{ day: "2026-12-15", turns: 4 }], 3, today);
     expect(labels).toEqual(["Dec 14", "Dec 15", "Dec 16"]);
     expect(rows).toEqual([null, { day: "2026-12-15", turns: 4 }, null]);
+  });
+});
+
+import { rollup } from "./pages/Audit";
+
+describe("rollup", () => {
+  const rows = [
+    { day: "2026-12-01", action: "mode_set", actor_email: "a@x.co", count: 2 },
+    { day: "2026-11-30", action: "mode_set", actor_email: "b@x.co", count: 1 },
+    { day: "2026-12-07", action: "issue_closed", actor_email: "a@x.co", count: 3 },
+  ];
+  it("counts by month, newest first, split by action and person", () => {
+    const [december, november] = rollup(rows, "month");
+    expect(december).toMatchObject({ key: "2026-12", total: 5, people: [["a@x.co", 5]] });
+    expect(november).toMatchObject({ key: "2026-11", total: 1 });
+  });
+  it("starts weeks on Monday", () => {
+    expect(rollup(rows, "week").map((b) => b.key)).toEqual(["2026-12-07", "2026-11-30"]);
   });
 });

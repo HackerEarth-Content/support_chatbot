@@ -61,7 +61,7 @@ export const ISSUE_COPY: Record<IssueReason, { title: string; advice: string }> 
   },
   high_stakes: {
     title: "A billing, data or security question wasn't solved",
-    advice: "Read the conversation and follow up with the customer if needed.",
+    advice: "Read the conversation and follow up with the user if needed.",
   },
   thumbs_down: {
     title: "Answers aren't solving the issue",
@@ -116,10 +116,8 @@ export const VERDICT_LABELS: Record<string, string> = {
   other: "Other",
 };
 
-export const personaLabel = (persona: string | null | undefined) =>
-  persona === "community" ? "Candidate" : persona === "admin" ? "Customer admin" : persona === "recruiter" ? "Recruiter" : "–";
-
 export const ACTION_LABELS: Record<string, string> = {
+  challenge_updates_set: "Updated organiser notes",
   mode_set: "Changed service mode",
   notice_pinned: "Pinned a notice",
   notice_removed: "Removed a notice",
@@ -135,6 +133,17 @@ export const ACTION_LABELS: Record<string, string> = {
   user_erased: "Erased a user's data",
   setting_changed: "Changed a setting",
   setting_reset: "Reset a setting to its default",
+  switch_set: "Switched a feature",
+  article_suggested: "Drafted an article outline",
+  challenge_version_approved: "Approved an event change",
+  challenge_version_rejected: "Rejected an event change",
+  challenge_refreshed: "Refreshed an event",
+  challenge_created: "Added an event",
+  challenge_alias_added: "Added an event link",
+  challenge_already_tracked: "Re-added an event",
+  challenge_live: "Set an event live",
+  challenge_paused: "Paused an event",
+  challenge_archived: "Archived an event",
 };
 
 /** A live setting's value as people read it ("$50", "10%", "3x", "30"). */
@@ -144,3 +153,21 @@ export function fmtSetting(unit: string, value: number): string {
   if (unit === "times") return `${value}x`;
   return String(value);
 }
+
+/** What the model spend was used for. They add up to the total. */
+export const SPEND_USES = {
+  replies: "Candidate replies",
+  analysis: "Dashboard analysis",
+  event_pages: "Reading event pages",
+  help_articles: "Preparing help articles",
+} as const;
+
+/** The model work inside one candidate reply. */
+export const REPLY_STEPS = {
+  writing: "Writing the reply",
+  finding: "Finding the answer",
+  question_check: "Safety check on the question",
+  fact_check: "Fact check on the reply",
+  ticket_draft: "Drafting a support ticket",
+  history_summary: "Summarising a long chat",
+} as const;

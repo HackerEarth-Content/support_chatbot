@@ -1,7 +1,9 @@
 import { useState } from "react";
-import type { AdminApi, ModeState, ServiceMode } from "../api";
-import { ConfirmDialog, Panel, errorMessage } from "../components/ui";
-import { fmtUsd } from "../format";
+import type { AdminApi, AuditEntry, ModeState, ServiceMode } from "../api";
+import { ConfirmDialog, ErrorNote, Loading, Panel, errorMessage } from "../components/ui";
+import { fmtDateTime, fmtUsd } from "../format";
+import { useResource } from "../hooks";
+import { useLiveKey } from "../live";
 
 const MODES: { value: ServiceMode; title: string; body: string }[] = [
   { value: "normal", title: "On", body: "Answers from the help centre, with every safety check." },
@@ -13,56 +15,53 @@ const MODES: { value: ServiceMode; title: string; body: string }[] = [
   { value: "off", title: "Off", body: "No model calls. Users are asked to contact HackerEarth support." },
 ];
 
+/** A change waiting for its confirm step. */
+type Pending = { title: string; body: string; apply: () => Promise<string> };
+
 export function Controls({ api, mode, onModeChanged }: { api: AdminApi; mode: ModeState | null; onModeChanged: (m: ModeState) => void }) {
+  const changes = useLiveKey();
+  const controls = useResource(api.controls, [api, changes]);
   const [choice, setChoice] = useState<ServiceMode | null>(null);
   const [reason, setReason] = useState("");
+  const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
-  const [eraseId, setEraseId] = useState("");
-  const [confirmErase, setConfirmErase] = useState(false);
-  const [typed, setTyped] = useState("");
 
   const selected = choice ?? mode?.mode ?? "normal";
+  const picked = MODES.find((m) => m.value === selected)!;
 
-  const applyMode = async () => {
+  const confirm = async () => {
+    if (!pending) return;
     setBusy(true);
     setMessage(null);
     try {
-      const state = await api.setMode(selected, reason.trim());
-      onModeChanged(state);
-      setChoice(null);
-      setReason("");
-      setMessage({ text: "Mode changed. Every server picks it up within about 10 seconds.", error: false });
+      setMessage({ text: await pending.apply(), error: false });
+      controls.reload();
     } catch (e) {
       setMessage({ text: errorMessage(e), error: true });
     } finally {
       setBusy(false);
+      setPending(null);
     }
   };
 
-  const erase = async () => {
-    setBusy(true);
-    setMessage(null);
-    try {
-      const counts = await api.erase(eraseId.trim());
-      const total = Object.values(counts).reduce((a, b) => a + b, 0);
-      setMessage({ text: `Erased ${total} stored records for that user.`, error: false });
-      setEraseId("");
-    } catch (e) {
-      setMessage({ text: errorMessage(e), error: true });
-    } finally {
-      setBusy(false);
-      setConfirmErase(false);
-      setTyped("");
-    }
-  };
+  const askMode = () =>
+    setPending({
+      title: `Change the mode to “${picked.title}”?`,
+      body: picked.body,
+      apply: async () => {
+        onModeChanged(await api.setMode(selected, reason.trim()));
+        setChoice(null);
+        setReason("");
+        return "Mode changed. Every server picks it up within about 10 seconds.";
+      },
+    });
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Controls</p>
-          <h1>Switch the assistant off, or erase a user</h1>
+          <h1>Controls</h1>
         </div>
       </header>
       {message && (
@@ -87,7 +86,7 @@ export function Controls({ api, mode, onModeChanged }: { api: AdminApi; mode: Mo
           className="stack-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void applyMode();
+            askMode();
           }}
         >
           <fieldset className="mode-options">
@@ -122,40 +121,81 @@ export function Controls({ api, mode, onModeChanged }: { api: AdminApi; mode: Mo
         </form>
       </Panel>
 
-      <Panel title="Erase a user's data" description="Deletes their conversations, messages, screenshots and feedback. HubSpot tickets are not touched.">
-        <form
-          className="inline-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setConfirmErase(true);
-          }}
-        >
-          <div className="field field-grow">
-            <label htmlFor="erase-id">Platform user id</label>
-            <input id="erase-id" required maxLength={256} autoComplete="off" value={eraseId} onChange={(e) => setEraseId(e.target.value)} />
-          </div>
-          <button type="submit" className="btn-danger" disabled={busy || !eraseId.trim()}>
-            Erase data
-          </button>
-        </form>
+      <Panel title="Features" description="Each takes effect within about 10 seconds.">
+        {controls.error != null && <ErrorNote error={controls.error} onRetry={controls.reload} />}
+        {controls.data == null ? (
+          controls.error == null && <Loading />
+        ) : (
+          <ul className="switches">
+            {controls.data.switches.map((s) => (
+              <li key={s.name}>
+                <div>
+                  <h3 id={`switch-${s.name}`}>{s.label}</h3>
+                  <p>{s.help}</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={s.enabled}
+                  aria-labelledby={`switch-${s.name}`}
+                  className="switch"
+                  disabled={busy}
+                  onClick={() =>
+                    setPending({
+                      title: `Turn ${s.label.toLowerCase()} ${s.enabled ? "off" : "on"}?`,
+                      body: s.enabled ? s.help : "It works as before within about 10 seconds.",
+                      apply: async () => {
+                        await api.setSwitch(s.name, !s.enabled);
+                        return `${s.label} is ${s.enabled ? "off" : "on"}.`;
+                      },
+                    })
+                  }
+                >
+                  <span aria-hidden="true">{s.enabled ? "On" : "Off"}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </Panel>
 
+      <details className="panel recent">
+        <summary>
+          <h2>Mode history</h2>
+          <span className="panel-description">The newest 20 changes to the mode or a feature</span>
+        </summary>
+        {controls.data && controls.data.history.length === 0 && <p className="empty-note">No changes recorded yet.</p>}
+        <ol className="activity">
+          {controls.data?.history.map((entry) => (
+            <li key={entry.id}>
+              <span className="activity-what">{describeChange(entry, controls.data!.switches)}</span>
+              <span className="activity-meta">
+                {entry.actor_email}, <time dateTime={entry.created_at}>{fmtDateTime(entry.created_at)}</time>
+              </span>
+            </li>
+          ))}
+        </ol>
+      </details>
+
       <ConfirmDialog
-        open={confirmErase}
-        title="Erase everything stored for this user?"
-        confirmLabel="Erase permanently"
-        danger
+        open={pending !== null}
+        title={pending?.title ?? ""}
+        confirmLabel="Confirm"
         busy={busy}
-        confirmDisabled={typed.trim() !== eraseId.trim()}
-        onCancel={() => (setConfirmErase(false), setTyped(""))}
-        onConfirm={() => void erase()}
+        onCancel={() => setPending(null)}
+        onConfirm={() => void confirm()}
       >
-        <p>This can't be undone. Type the user id to confirm.</p>
-        <label className="visually-hidden" htmlFor="erase-confirm">
-          User id
-        </label>
-        <input id="erase-confirm" autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        <p>{pending?.body}</p>
       </ConfirmDialog>
     </div>
   );
+}
+
+function describeChange(entry: AuditEntry, switches: { name: string; label: string }[]): string {
+  if (entry.action === "switch_set") {
+    const label = switches.find((s) => s.name === entry.target)?.label ?? entry.target;
+    return `${label} turned ${entry.details.enabled ? "on" : "off"}`;
+  }
+  const mode = MODES.find((m) => m.value === entry.target)?.title ?? entry.target;
+  return `Mode: ${mode}${entry.details.reason ? ` (${String(entry.details.reason)})` : ""}`;
 }

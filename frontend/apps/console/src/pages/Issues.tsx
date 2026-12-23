@@ -1,13 +1,23 @@
-import { useState } from "react";
-import type { AdminApi, Issue } from "../api";
+import { useEffect, useRef, useState } from "react";
+import type { AdminApi, ArticleSuggestion, Issue, SupportRepeat } from "../api";
 import { ErrorNote, Loading, Tag } from "../components/ui";
 import { ISSUE_COPY, fmtAgo, fmtCount, topicLabel } from "../format";
 import { useResource } from "../hooks";
 import { useLiveKey } from "../live";
 
-export function Issues({ api }: { api: AdminApi }) {
+// Where an article would help: the bot had nothing good to say.
+const ARTICLE_HELPS = new Set(["not_covered", "uncited", "withheld", "surge"]);
+
+export function Issues({ api, focus }: { api: AdminApi; focus?: number }) {
   const refresh = useLiveKey(12); // about a minute, and when anyone closes one
   const issues = useResource(api.issues, [api, refresh]);
+  const support = useResource(api.raisedToSupport, [api, refresh]);
+  const error = issues.error ?? support.error;
+
+  const urgent = issues.data?.filter((i) => i.conversation_id !== null) ?? [];
+  const repeated = issues.data?.filter((i) => i.conversation_id === null) ?? [];
+  const rows = (list: Issue[]) =>
+    list.map((issue) => <IssueRow key={issue.id} issue={issue} api={api} focused={issue.id === focus} onClosed={issues.reload} />);
 
   return (
     <div className="page">
@@ -16,34 +26,97 @@ export function Issues({ api }: { api: AdminApi }) {
           <h1>Issues</h1>
           <p className="page-lead">
             Every reply is checked automatically. An issue opens, and alerts once, when one conversation is risky or when
-            many users hit the same problem.
+            many candidates get no answer to the same thing.
           </p>
         </div>
-        <a className="btn-link" href="#/review/replies">
-          All flagged replies
-        </a>
       </header>
-      {issues.error != null && <ErrorNote error={issues.error} onRetry={issues.reload} />}
-      {issues.data == null ? (
-        issues.error == null && <Loading />
-      ) : issues.data.length === 0 ? (
+      {error != null && <ErrorNote error={error} onRetry={() => (issues.reload(), support.reload())} />}
+      {issues.data == null || support.data == null ? (
+        error == null && <Loading />
+      ) : issues.data.length === 0 && support.data.length === 0 ? (
         <div className="empty-state">
           <h2>Nothing needs you</h2>
-          <p>Single weak replies stay in the flagged list. You don't need to work through it.</p>
+          <p>A single weak reply doesn't open an issue.</p>
         </div>
       ) : (
-        <ul className="queue">
-          {issues.data.map((issue) => (
-            <IssueRow key={issue.id} issue={issue} api={api} onClosed={issues.reload} />
-          ))}
-        </ul>
+        <>
+          <Group title="Urgent" tone="error" count={urgent.length} empty="No risky conversations.">
+            {rows(urgent)}
+          </Group>
+          <Group title="Unanswered and repeated" tone="warning" count={repeated.length} empty="No repeated gaps.">
+            {rows(repeated)}
+          </Group>
+          <Group
+            title="Raised to support repeatedly"
+            tone="info"
+            count={support.data.length}
+            empty="No topic has been raised many times this week."
+          >
+            {support.data.map((group) => (
+              <SupportRow key={group.topic ?? "unknown"} group={group} />
+            ))}
+          </Group>
+        </>
       )}
     </div>
   );
 }
 
-function IssueRow({ issue, api, onClosed }: { issue: Issue; api: AdminApi; onClosed: () => void }) {
+function Group({
+  title,
+  tone,
+  count,
+  empty,
+  children,
+}: {
+  title: string;
+  tone: "error" | "warning" | "info";
+  count: number;
+  empty: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="issue-group" data-tone={tone}>
+      <h2>
+        {title} <span className="segmented-count">{count}</span>
+      </h2>
+      {count === 0 ? <p className="empty-note">{empty}</p> : <ul className="queue">{children}</ul>}
+    </section>
+  );
+}
+
+function SupportRow({ group }: { group: SupportRepeat }) {
+  return (
+    <li className="issue">
+      <div className="queue-main">
+        <h3 className="issue-title">{group.topic ? topicLabel(group.topic) : "Topic not known"}</h3>
+        <p className="queue-hint">
+          {fmtCount(group.tickets)} conversations sent to support in 7 days, the last {fmtAgo(group.last_at)}.
+        </p>
+        <div className="issue-links">
+          {group.examples.map((id, i) => (
+            <a key={id} className="chip" href={`#/conversations/${id}`}>
+              Example {i + 1}
+            </a>
+          ))}
+          <a className="chip" href="#/handoffs">Handoffs</a>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function IssueRow({ issue, api, focused, onClosed }: { issue: Issue; api: AdminApi; focused: boolean; onClosed: () => void }) {
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!focused) return;
+    row.current?.focus({ preventScroll: true });
+    row.current?.scrollIntoView({ block: "center" });
+  }, [focused]);
   const [busy, setBusy] = useState(false);
+  const [drafting, setDrafting] = useState(false);
+  const [suggestion, setSuggestion] = useState<ArticleSuggestion | null>(null);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const copy = ISSUE_COPY[issue.reason];
   const risky = issue.conversation_id !== null;
@@ -60,14 +133,33 @@ function IssueRow({ issue, api, onClosed }: { issue: Issue; api: AdminApi; onClo
     }
   };
 
+  const suggest = async () => {
+    setDrafting(true);
+    setError(null);
+    try {
+      setSuggestion(await api.suggestArticle(issue.id));
+      setCopied(false);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setDrafting(false);
+    }
+  };
+
+  const copyOutline = async (draft: ArticleSuggestion) => {
+    await navigator.clipboard.writeText([draft.title, "", ...draft.outline.map((line) => `- ${line}`)].join("\n"));
+    setCopied(true);
+  };
+
   return (
-    <li className="issue">
+    <li className="issue" ref={row} tabIndex={-1} data-focused={focused}>
       <div className="queue-main">
-        <div className="queue-tags">
-          <Tag tone={risky ? "error" : "warning"}>{risky ? "Risky conversation" : "Many users"}</Tag>
-          {issue.topic && <Tag>{topicLabel(issue.topic)}</Tag>}
-        </div>
-        <h2 className="issue-title">{copy.title}</h2>
+        {issue.topic && (
+          <div className="queue-tags">
+            <Tag>{topicLabel(issue.topic)}</Tag>
+          </div>
+        )}
+        <h3 className="issue-title">{copy.title}</h3>
         <p className="issue-advice">{copy.advice}</p>
         <p className="queue-hint">
           {!risky && `${fmtCount(issue.users)} users, ${fmtCount(issue.replies)} replies within 24 hours. `}
@@ -75,22 +167,42 @@ function IssueRow({ issue, api, onClosed }: { issue: Issue; api: AdminApi; onClo
         </p>
         <div className="issue-links">
           {issue.examples.map((id, i) => (
-            <a key={id} href={`#/conversations/${id}`}>
+            <a key={id} className="chip" href={`#/conversations/${id}`}>
               {risky ? "Open the conversation" : `Example ${i + 1}`}
             </a>
           ))}
           {!risky && issue.reason !== "surge" && (
-            <a href={`#/review/replies?${new URLSearchParams({ reason: issue.reason, ...(issue.topic && { topic: issue.topic }) })}`}>
+            <a className="chip" href={`#/review/replies?${new URLSearchParams({ reason: issue.reason, ...(issue.topic && { topic: issue.topic }) })}`}>
               All these replies
             </a>
           )}
-          {!risky && <a href="#/notices">Pin a notice</a>}
+          {!risky && <a className="chip" href="#/notices">Pin a notice</a>}
+          {!risky && ARTICLE_HELPS.has(issue.reason) && (
+            <button type="button" className="chip" disabled={drafting} onClick={() => void suggest()}>
+              Suggest help-centre article
+            </button>
+          )}
+          <button type="button" className="chip chip-done" disabled={busy} onClick={() => void close()}>
+            Mark handled<span className="visually-hidden">: {copy.title}</span>
+          </button>
         </div>
+        {drafting && <Loading label="Drafting an outline" />}
+        {suggestion && (
+          <div className="suggestion" role="status">
+            <p className="label">Draft outline. Check it before using it; nothing is published.</p>
+            <h4>{suggestion.title}</h4>
+            <ul>
+              {suggestion.outline.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+            <button type="button" className="btn-link" onClick={() => void copyOutline(suggestion)}>
+              {copied ? "Copied" : "Copy outline"}
+            </button>
+          </div>
+        )}
         {error != null && <ErrorNote error={error} />}
       </div>
-      <button type="button" className="btn-link" disabled={busy} onClick={() => void close()}>
-        Mark handled<span className="visually-hidden">: {copy.title}</span>
-      </button>
     </li>
   );
 }

@@ -31,8 +31,8 @@ export function Asking({ api }: { api: AdminApi }) {
       title="What users are asking"
       description={
         data
-          ? `AI analysis of ${data.total > data.questions ? `the newest ${fmtCount(data.questions)} of ${fmtCount(data.total)}` : fmtCount(data.questions)} customer questions over ${data.days} days, updated ${fmtAgo(data.created_at)}. Candidates' questions aren't stored, so they count only under Topics.`
-          : "AI analysis of customer questions, updated once a day"
+          ? `AI analysis of ${data.total > data.questions ? `the newest ${fmtCount(data.questions)} of ${fmtCount(data.total)}` : fmtCount(data.questions)} questions over ${data.days} days, updated ${fmtAgo(data.created_at)}.`
+          : "AI analysis of questions, updated once a day"
       }
       actions={
         <button type="button" className="btn-link" disabled={busy} onClick={() => void run()}>

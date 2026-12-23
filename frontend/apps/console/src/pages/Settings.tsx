@@ -13,8 +13,7 @@ export function Settings({ api }: { api: AdminApi }) {
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Settings</p>
-          <h1>Limits the assistant runs with</h1>
+          <h1>Settings</h1>
           <p className="page-lead">
             Changes reach every server within 10 seconds, no deploy needed, and go into the audit log. Model choice and
             data retention stay in the deployment settings.
