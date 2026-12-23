@@ -267,3 +267,25 @@ async def test_the_daily_sync_leaves_a_blocked_event_as_a_draft(
     assert stats == {"added": 1, "published": 0}
     async with session_factory() as session:
         assert await load_live_challenges(session) == []
+
+
+async def test_another_websites_changes_always_wait_for_review(
+    session_factory, http_client, claude, site, monkeypatch
+):
+    site.feed = {"response": []}
+    outcome = await _submit(session_factory, http_client, claude)
+    await _approve_latest(session_factory, outcome.challenge_id)
+    site.page_text += " A small wording change."
+    # Treat the fake page as another website's, keeping the same transport.
+    monkeypatch.setattr(pipeline, "is_hackerearth", lambda url: False)
+    fetch = pipeline.fetch_page
+
+    async def as_hackerearth(client, url, any_host=False):
+        return await fetch(client, url)
+
+    monkeypatch.setattr(pipeline, "fetch_page", as_hackerearth)
+
+    result = await pipeline.refresh(session_factory, http_client, claude, outcome.challenge_id)
+
+    assert result["result"] == "changed"
+    assert result["published"] is False

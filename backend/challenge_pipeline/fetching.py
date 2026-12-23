@@ -31,7 +31,8 @@ _CHALLENGE_PATH = re.compile(r"^/(?:challenges/[a-z0-9-]+/[a-z0-9-]+|lp/challeng
 _REDIRECT_PATH = re.compile(r"^/[\w./-]*$")
 _MAX_REDIRECTS = 5
 _MAX_PAGE_BYTES = 5_000_000
-_TIMEOUT_SECONDS = 20
+_TIMEOUT_SECONDS = 20  # per read
+_TOTAL_SECONDS = 60  # one page, redirects included
 _USER_AGENT = "HackerEarthSupportBot/1.0 (+https://www.hackerearth.com/support/)"
 
 
@@ -159,7 +160,7 @@ async def _pinned(url: str) -> tuple[str, dict, dict]:
     )
 
 
-async def _get(
+async def _follow(
     http_client: httpx.AsyncClient, url: str, any_host: bool = False
 ) -> tuple[str, httpx.Response, bytes]:
     """(final url, response, body). Redirects stay on hackerearth.com unless any_host."""
@@ -176,6 +177,7 @@ async def _get(
             target, headers, extensions = current, None, None
             if not is_hackerearth(current):
                 target, headers, extensions = await _pinned(current)
+                headers["Accept-Encoding"] = "identity"
             async with http_client.stream(
                 "GET", target, headers=headers, extensions=extensions
             ) as response:
@@ -189,6 +191,9 @@ async def _get(
                         raise FetchError(f"Unexpected redirect to {location[:200]}")
                     current = checked(urljoin(current, location))
                     continue
+                encoding = response.headers.get("content-encoding", "identity")
+                if headers and encoding != "identity":  # a tiny download could unpack to gigabytes
+                    raise FetchError("The page is compressed although we asked it not to be")
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
                     body += chunk
@@ -200,6 +205,16 @@ async def _get(
         except httpx.HTTPError as error:
             raise FetchError(f"Could not reach the page: {type(error).__name__}") from None
     raise FetchError("Too many redirects")
+
+
+async def _get(
+    http_client: httpx.AsyncClient, url: str, any_host: bool = False
+) -> tuple[str, httpx.Response, bytes]:
+    try:
+        async with asyncio.timeout(_TOTAL_SECONDS):
+            return await _follow(http_client, url, any_host)
+    except TimeoutError:
+        raise FetchError("The page took too long to download") from None
 
 
 async def fetch_page(

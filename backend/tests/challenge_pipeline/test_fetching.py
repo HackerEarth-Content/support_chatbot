@@ -1,5 +1,7 @@
 """Tests for challenge link rules and fetching through the fake hackerearth.com."""
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -107,3 +109,28 @@ async def test_a_hand_added_external_page_is_fetched_from_the_checked_address(mo
         page = await fetch_page(client, "https://events.example.org/hack", any_host=True)
 
     assert page.final_url == "https://events.example.org/hack"
+
+
+async def test_a_compressed_reply_from_another_website_is_refused(monkeypatch):
+    async def resolve(host):
+        return ["93.184.216.34"]
+
+    def handle(request):
+        assert request.headers["accept-encoding"] == "identity"
+        headers = {"content-type": "text/html", "content-encoding": "gzip"}
+        return httpx.Response(200, stream=httpx.ByteStream(b"x"), headers=headers)
+
+    monkeypatch.setattr(fetching, "_resolve_host", resolve)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(FetchError, match="compressed"):
+            await fetch_page(client, "https://events.example.org/hack", any_host=True)
+
+
+async def test_a_page_that_never_finishes_is_given_up(monkeypatch):
+    async def handle(request):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(fetching, "_TOTAL_SECONDS", 0.05)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(FetchError, match="too long"):
+            await fetch_page(client, LP_URL)

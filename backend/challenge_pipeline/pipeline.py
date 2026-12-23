@@ -13,6 +13,7 @@ import hashlib
 import time as monotonic_time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import httpx
 import structlog
@@ -363,7 +364,10 @@ async def _refresh_claimed(
         return await _record_failure(session_factory, challenge, error)
     page_hash = content_hash(page.page_text)
     async with session_factory() as session, session.begin():
-        if page.final_url != challenge.canonical_url:  # the page moved: remember the new link
+        moved_within_site = (
+            urlsplit(page.final_url).hostname == urlsplit(challenge.canonical_url).hostname
+        )
+        if page.final_url != challenge.canonical_url and moved_within_site:  # remember it
             await _add_aliases(session, challenge.id, {link_key(page.final_url)}, "refresh")
         latest = await session.scalar(
             select(ChallengeVersion)
@@ -451,6 +455,8 @@ async def _refresh_claimed(
         session.add_all(_phase_rows(version.id, built))
         auto_publish = (
             published is not None
+            and is_hackerearth(challenge.canonical_url)  # other sites: an admin reads every change
+            and is_hackerearth(page.final_url)
             and not built.has_blocking_issues
             and not CRITICAL_TOPICS.intersection(topics)
         )
