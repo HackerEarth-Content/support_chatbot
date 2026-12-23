@@ -31,6 +31,7 @@ packages/brand/   @support/brand: design tokens, icons, the JSON fetch helper
     widgetUrl: "https://<widget host>/widget.html",
     apiBase: "https://<api host>",
     supportUrl: "https://<support page>", // shown when the assistant can't help
+    question: "Test link not opening?", // optional: one question for this page, above the button
   });
 </script>
 ```

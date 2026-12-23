@@ -250,8 +250,8 @@ to search_only by itself for the rest of the UTC day. `GET /v1/admin/mode` shows
 and today's spend.
 
 **Ops controls** (admin token; take effect on the next message): pinned notices
-(`/v1/admin/notices`; `show_banner` also shows the text, at most 200 characters, at the top of the
-widget, served by `GET /v1/conversations/banners`), article blocklist (`/v1/admin/blocked-articles/{id}`), KB rollback
+(`/v1/admin/notices`; `show_banner` also shows the text, at most 200 characters, behind a bell in the
+widget header, served by `GET /v1/conversations/banners`), article blocklist (`/v1/admin/blocked-articles/{id}`), KB rollback
 (`/v1/admin/kb/snapshots/{id}/activate`, which pauses new-content activation until
 `PUT /v1/admin/kb/activation {"paused": false}`).
 Feature switches: `GET /v1/admin/controls` (switches and mode history),

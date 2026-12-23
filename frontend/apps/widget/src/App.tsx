@@ -1,26 +1,41 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import mark from "@support/brand/assets/he-mark.png";
 import { ApiError } from "@support/brand/http";
-import { ArrowDownIcon, CloseIcon, PlusIcon } from "@support/brand/icons";
+import {
+  ArrowDownIcon,
+  CloseIcon,
+  CodeIcon,
+  LaptopIcon,
+  MailIcon,
+  PersonIcon,
+  PlusIcon,
+  TrophyIcon,
+} from "@support/brand/icons";
 import { ChatApi } from "./api";
 import type { createBridge } from "./bridge";
 import { RULE_HANDOFF_FLAGS, answerToRate, chatReducer, initialChat, isBusy, type AssistantMessage, type ChatMessage } from "./chatState";
-import { Banners } from "./components/Banners";
 import { Composer } from "./components/Composer";
 import { HandoffPanel, type HandoffRequest } from "./components/HandoffPanel";
 import { Feedback, Reply, UserBubble } from "./components/Messages";
+import { NoticeBell } from "./components/NoticeBell";
 import { errorCopy } from "./errors";
 import type { PreparedScreenshot } from "./screenshot";
 import { sessionTokens } from "./session";
+import { transition } from "./transition";
 
 type Bridge = ReturnType<typeof createBridge>;
-type Props = { bridge: Bridge; apiBase: string; supportUrl: string | null; openAtStart: boolean };
+type Props = { bridge: Bridge; apiBase: string; supportUrl: string | null; openAtStart: boolean; askAtStart: string | null };
 
 const STORED_CONVERSATION = "hes:conversation"; // reopened after a reload
-const SUGGESTIONS = ["My test link isn't working", "What are the system requirements for a test?", "When does the hackathon end?"];
+const TOPICS = [
+  { icon: LaptopIcon, title: "Taking a test", about: "Link, browser, webcam", ask: "My test link isn't working. What should I do?" },
+  { icon: TrophyIcon, title: "Hackathons", about: "Dates, teams, prizes", ask: "Which hackathons are running now?" },
+  { icon: MailIcon, title: "Invites and results", about: "Emails, shortlists", ask: "I haven't received my test invite email. What should I do?" },
+  { icon: CodeIcon, title: "Code and submissions", about: "Run, submit, saving", ask: "What is the difference between Compile and Submit?" },
+];
 const STICK_TO_BOTTOM_PX = 80;
 
-export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
+export function App({ bridge, apiBase, supportUrl, openAtStart, askAtStart }: Props) {
   const api = useMemo(() => new ChatApi(apiBase, sessionTokens(apiBase)), [apiBase]);
   const [state, dispatch] = useReducer(chatReducer, undefined, () => initialChat());
   const [handoffOpen, setHandoffOpen] = useState(false);
@@ -29,6 +44,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
   const [announcement, setAnnouncement] = useState("");
   const [atBottom, setAtBottom] = useState(true);
   const [focusSignal, setFocusSignal] = useState(0);
+  const [homeError, setHomeError] = useState<string | null>(null);
   const [open, setOpen] = useState(openAtStart);
   const log = useRef<HTMLDivElement>(null);
   const sent = useRef(new Map<string, { text: string; shot: PreparedScreenshot | null }>());
@@ -56,17 +72,6 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
       .catch(() => sessionStorage.removeItem(STORED_CONVERSATION));
   }, [api]);
 
-  useEffect(() => {
-    const onOpened = (event: MessageEvent) => {
-      if (event.source === window.parent && event.data?.type === "hes:opened") {
-        setOpen(true);
-        setFocusSignal((n) => n + 1);
-      }
-    };
-    window.addEventListener("message", onOpened);
-    return () => window.removeEventListener("message", onOpened);
-  }, []);
-
   useEffect(() => () => aborter.current?.abort(), []);
 
   // Follow the reply while the reader is at the bottom; leave them be if they scrolled up.
@@ -92,13 +97,18 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
     async (text: string, shot: PreparedScreenshot | null) => {
       const replyId = crypto.randomUUID();
       sent.current.set(replyId, { text, shot });
-      dispatch({
-        type: "sent",
-        replyId,
-        user: { kind: "user", id: crypto.randomUUID(), text, imageUrl: shot?.previewUrl },
-      });
-      setAtBottom(true);
-      setAnnouncement("");
+      const show = () => {
+        dispatch({
+          type: "sent",
+          replyId,
+          user: { kind: "user", id: crypto.randomUUID(), text, imageUrl: shot?.previewUrl },
+        });
+        setAtBottom(true);
+        setAnnouncement("");
+      };
+      // Only the first message changes screens. Waited for, so the reply can't overtake it.
+      if (log.current?.querySelector(".welcome")) await transition(show);
+      else show();
       const controller = new AbortController();
       aborter.current = controller;
       let reply = "";
@@ -137,6 +147,28 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
     [api, ensureConversation],
   );
 
+  // A question from the host page's button: sent as if typed, unless the chat can't take one now.
+  const ask = useRef<(question: string | null) => void>(() => {});
+  ask.current = (question) => {
+    if (question && !busy && !ended) void send(question, null);
+  };
+  useEffect(
+    () =>
+      bridge.onOpened((question) => {
+        setOpen(true);
+        setFocusSignal((n) => n + 1);
+        ask.current(question);
+      }),
+    [bridge],
+  );
+  const askedAtStart = useRef(false);
+  useEffect(() => {
+    // Clicked before the widget had loaded. A chat being restored is left as it was.
+    if (askedAtStart.current || sessionStorage.getItem(STORED_CONVERSATION)) return;
+    askedAtStart.current = true;
+    ask.current(askAtStart);
+  }, [askAtStart]);
+
   const retry = useCallback(
     (message: AssistantMessage) => {
       const original = sent.current.get(message.id);
@@ -163,11 +195,13 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
     aborter.current?.abort();
     sessionStorage.removeItem(STORED_CONVERSATION);
     sent.current.clear();
-    setEnded(false);
-    setTicketId(null);
-    setHandoffOpen(false);
-    dispatch({ type: "reset" });
-    setFocusSignal((n) => n + 1);
+    void transition(() => {
+      setEnded(false);
+      setTicketId(null);
+      setHandoffOpen(false);
+      dispatch({ type: "reset" });
+      setFocusSignal((n) => n + 1);
+    });
   };
 
   const openForm = useCallback(async () => {
@@ -181,10 +215,26 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
     [api, state.conversationId],
   );
 
+  // From the home screen there is no chat yet, and a ticket needs one to hang from.
+  const talkToPerson = async () => {
+    try {
+      await ensureConversation();
+      setHandoffOpen(true);
+    } catch (error) {
+      setAnnouncement(errorCopy(error));
+      setHomeError(errorCopy(error));
+    }
+  };
+
   const rateable = answerToRate(state);
   const canHandOff = state.conversationId !== null && state.messages.length > 0 && !ticketId;
   const empty = state.messages.length === 0;
   const latest = state.messages.at(-1);
+
+  // On the home screen the question box sits under the headline; in a chat, at the bottom.
+  const composer = (
+    <Composer busy={busy} disabled={false} onSend={(text, shot) => void send(text, shot)} focusSignal={focusSignal} />
+  );
 
   return (
     <div className="widget">
@@ -194,6 +244,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
           <h1>HE Support AI</h1>
         </div>
         <div className="widget-actions">
+          <NoticeBell api={api} open={open} />
           {!empty && (
             <button type="button" className="icon-btn" aria-label="New conversation" title="New conversation" onClick={startOver}>
               <PlusIcon />
@@ -207,23 +258,35 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
         </div>
       </header>
 
-      <Banners api={api} open={open} />
-
       <div className="widget-log" ref={log} onScroll={onScroll}>
         {empty ? (
           <div className="welcome">
-            <h2>
-              Ask about <em className="pop">a test or a HackerEarth event.</em>
-            </h2>
-            <ul className="suggestions" aria-label="Common questions">
-              {SUGGESTIONS.map((question) => (
-                <li key={question}>
-                  <button type="button" className="suggestion" onClick={() => void send(question, null)}>
-                    {question}
+            <div className="welcome-hero">
+              <h2>Need help with a test?</h2>
+              <p>Ask about a test, your code or a hackathon.</p>
+            </div>
+            <div className="welcome-ask">{composer}</div>
+            <ul className="topics" aria-label="Common topics">
+              {TOPICS.map(({ icon: TopicIcon, title, about, ask: question }) => (
+                <li key={title}>
+                  <button type="button" className="topic" disabled={busy} onClick={() => void send(question, null)}>
+                    <TopicIcon size={24} />
+                    <strong>{title}</strong>
+                    <span>{about}</span>
                   </button>
                 </li>
               ))}
             </ul>
+            {!ticketId && (
+              <div className="welcome-person">
+                <PersonIcon />
+                <span>Need our support team?</span>
+                <button type="button" className="btn-link" onClick={() => void talkToPerson()}>
+                  Talk to a person
+                </button>
+                {homeError && <p role="alert">{homeError}</p>}
+              </div>
+            )}
           </div>
         ) : (
           <ol className="messages" aria-label="Conversation">
@@ -277,13 +340,13 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
             </button>
           </div>
         ) : (
-          <Composer busy={busy} disabled={false} onSend={(text, shot) => void send(text, shot)} focusSignal={focusSignal} />
+          !empty && composer
         )}
         <p className="ai-notice">AI answers can be wrong. Check the linked articles for anything important.</p>
       </div>
 
       {handoffOpen && state.conversationId && (
-        <HandoffPanel open={openForm} confirm={confirm} onClose={() => (setHandoffOpen(false), setFocusSignal((n) => n + 1))} />
+        <HandoffPanel open={openForm} confirm={confirm} needsDetails={empty} onClose={() => (setHandoffOpen(false), setFocusSignal((n) => n + 1))} />
       )}
 
       <div className="visually-hidden" aria-live="polite">

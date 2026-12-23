@@ -8,6 +8,7 @@ type Props = {
   open: () => Promise<string>;
   confirm: (request: HandoffRequest) => Promise<void>;
   onClose: () => void;
+  needsDetails: boolean; // no chat to send, so the words are all support gets
 };
 
 type Step = { kind: "editing"; error: string | null } | { kind: "sending" } | { kind: "sent" };
@@ -16,7 +17,7 @@ type Step = { kind: "editing"; error: string | null } | { kind: "sending" } | { 
 const SEND_ANIMATION_MS = 1500;
 
 /** "Talk to a person": the user leaves an email, then it becomes a ticket. */
-export function HandoffPanel({ open, confirm, onClose }: Props) {
+export function HandoffPanel({ open, confirm, onClose, needsDetails }: Props) {
   const [step, setStep] = useState<Step>({ kind: "editing", error: null });
   const [email, setEmail] = useState("");
   const [testReference, setTestReference] = useState("");
@@ -104,18 +105,20 @@ export function HandoffPanel({ open, confirm, onClose }: Props) {
             Optional. It helps us find the problem faster.
           </p>
           <label htmlFor="handoff-details" className="label">
-            What went wrong (optional)
+            What went wrong{" "}
+            {needsDetails ? <span className="required" aria-hidden="true">*</span> : "(optional)"}
           </label>
           <textarea
             id="handoff-details"
             rows={3}
             maxLength={1000}
+            required={needsDetails}
             placeholder="For example, the exact error message"
             value={details}
             disabled={step.kind !== "editing"}
             onChange={(event) => setDetails(event.target.value)}
           />
-          <p className="handoff-intro">Your chat is sent to the support team with this request.</p>
+          {!needsDetails && <p className="handoff-intro">Your chat is sent to the support team with this request.</p>}
           {step.kind === "sending" && (
             <div className="handoff-sending" role="status">
               <span className="handoff-sending-bar" aria-hidden="true" />
@@ -131,7 +134,7 @@ export function HandoffPanel({ open, confirm, onClose }: Props) {
             <button
               type="submit"
               className="btn-primary"
-              disabled={step.kind !== "editing" || !email.includes("@")}
+              disabled={step.kind !== "editing" || !email.includes("@") || (needsDetails && !details.trim())}
             >
               Send to support
             </button>

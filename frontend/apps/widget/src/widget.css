@@ -1,6 +1,11 @@
 /* The support panel: cream ground, the reply as plain readable prose, the user's words in a
    navy-tinted bubble, sources as white cards. Orange appears once: the Send button. */
 
+:root {
+  --motion: 350ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 html,
 body,
 #root {
@@ -18,7 +23,7 @@ body {
 .widget {
   position: relative;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   background: var(--bg);
@@ -30,10 +35,14 @@ body {
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-2) var(--space-3) var(--space-6);
-  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-dark);
+  color: var(--bg-card);
+  view-transition-name: head;
 }
 .widget-mark {
   flex-shrink: 0;
+  padding: 3px;
+  background: var(--bg-card);
   border-radius: var(--radius-util);
 }
 .widget-title {
@@ -46,40 +55,66 @@ body {
 }
 .widget-actions {
   display: flex;
+  align-items: center;
 }
-
-/* Notices from the support team */
-.banners {
-  max-height: 40dvh;
-  overflow-y: auto;
-}
-.banner {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-6);
-  border-bottom: 1px solid var(--hairline);
+.notice-bell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
   background: var(--state-warning-bg);
+  color: var(--text);
+  font-size: var(--size-eyebrow);
+  font-weight: 600;
+  cursor: pointer;
+  animation: rise-in var(--motion) var(--ease) both;
+}
+.notice-list {
+  position: fixed;
+  inset: 60px var(--space-3) auto auto;
+  width: min(300px, calc(100vw - var(--space-6)));
+  max-height: 60dvh;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card-sm);
+  background: var(--bg-card);
+  color: var(--text);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--text) 18%, transparent);
   font-size: var(--size-ui);
 }
-.banner > svg {
-  flex-shrink: 0;
-  margin-top: 11px;
+.notice-list:popover-open {
+  animation: rise-in var(--motion) var(--ease);
 }
-.banner p {
-  flex: 1;
-  min-width: 0;
+.notice-list p {
   margin: 0;
-  padding: 10px 0;
-  line-height: 1.4;
+  padding: var(--space-3) 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.banner .icon-btn {
-  flex-shrink: 0;
-  width: 40px;
-  height: 40px;
-  color: var(--text);
+.notice-list p + p {
+  border-top: 1px solid var(--hairline);
+}
+.widget-head .icon-btn,
+.handoff-head .icon-btn {
+  color: var(--bg-card);
+}
+.widget-head .icon-btn:hover,
+.handoff-head .icon-btn:hover {
+  background: color-mix(in srgb, var(--bg-card) 14%, transparent);
+  color: var(--bg-card);
+}
+.widget-head .icon-btn[aria-label^="Close"]:hover:not(:disabled),
+.handoff-head .icon-btn[aria-label^="Close"]:hover:not(:disabled) {
+  background: var(--state-error);
+  color: var(--bg-card);
+}
+.widget-actions .icon-btn {
+  animation: rise-in var(--motion) var(--ease) both;
 }
 
 /* Conversation */
@@ -393,26 +428,55 @@ body {
   color: var(--accent);
 }
 
-/* Empty state */
-.welcome {
-  padding-top: var(--space-6);
+/* Home screen: dark headline, the question box across its edge, topics, then a person. */
+.widget-log:has(.welcome) {
+  scrollbar-gutter: auto;
+  padding: 0;
 }
-.welcome h2 {
+.welcome {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 100%;
+  padding-bottom: var(--space-2);
+}
+.welcome-hero {
+  padding: var(--space-2) var(--space-6) var(--space-12);
+  background: var(--bg-dark);
+  color: var(--bg-card);
+}
+.welcome-hero h2 {
   font-size: var(--size-h3);
   line-height: 1.1;
   letter-spacing: -0.6px;
 }
-.suggestions {
+.welcome-hero p {
+  margin: var(--space-2) 0 0;
+  color: var(--text-on-dark-muted);
+}
+.welcome-ask {
+  margin: calc(-1 * (var(--space-8) + var(--space-4))) var(--space-4) 0;
+}
+.welcome-ask .composer {
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 12%, transparent);
+}
+.topics {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-2);
-  margin: var(--space-8) 0 0;
-  padding: 0;
+  margin: 0;
+  padding: 0 var(--space-4);
   list-style: none;
 }
-.suggestion {
-  width: 100%;
-  min-height: 48px;
-  padding: var(--space-3) var(--space-4);
+.topics li {
+  display: grid;
+}
+.topic {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-3);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-card-sm);
   background: var(--bg-card);
@@ -421,12 +485,37 @@ body {
   cursor: pointer;
   transition: border-color 120ms ease, transform 120ms ease;
 }
-.suggestion:hover {
+.topic svg {
+  color: var(--accent);
+}
+.topic span {
+  color: var(--text-muted);
+}
+.topic:hover {
   border-color: var(--navy-55);
   transform: translateY(-2px);
 }
-.suggestion:active {
+.topic:active {
   transform: translateY(0);
+}
+.welcome-person {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-2);
+  margin: auto var(--space-4) 0;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card-sm);
+  font-size: var(--size-ui);
+}
+.welcome-person span {
+  flex: 1;
+}
+.welcome-person p {
+  flex-basis: 100%;
+  margin: 0 0 var(--space-2);
+  color: var(--state-error);
 }
 
 .ticket-note {
@@ -591,6 +680,8 @@ body {
   justify-content: space-between;
   padding: var(--space-3) var(--space-2) var(--space-3) var(--space-6);
   border-bottom: 1px solid var(--hairline);
+  background: var(--bg-dark);
+  color: var(--bg-card);
 }
 .handoff-head h2 {
   font-size: var(--size-h4);
@@ -675,4 +766,31 @@ body {
 }
 .handoff .required {
   color: #b42318;
+}
+
+/* Motion: the question box glides between the home screen and the chat, the rest cross-fades,
+   and each new message rises a little. tokens.css turns these off for reduced motion. */
+.composer {
+  view-transition-name: composer;
+}
+::view-transition-group(*) {
+  animation-duration: var(--motion);
+  animation-timing-function: var(--ease);
+}
+::view-transition-old(root) {
+  animation-duration: 150ms;
+}
+.messages > li,
+.handoff {
+  animation: rise-in var(--motion) var(--ease) both;
+}
+.topic:active,
+.widget-head .icon-btn:active {
+  transform: scale(0.96);
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
 }

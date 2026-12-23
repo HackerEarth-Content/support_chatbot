@@ -94,3 +94,28 @@ export const SignOutIcon = (p: P) => (
     <path d="M14 5h5v14h-5M9 8l-4 4 4 4M5 12h10" />
   </Icon>
 );
+export const LaptopIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="M5 6h14v9H5V6ZM3 19h18" />
+  </Icon>
+);
+export const TrophyIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="M8 4h8v5a4 4 0 0 1-8 0V4ZM8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M9 20h6" />
+  </Icon>
+);
+export const MailIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="M4 6h16v12H4V6ZM4 7l8 6 8-6" />
+  </Icon>
+);
+export const CodeIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="m9 8-4 4 4 4M15 8l4 4-4 4" />
+  </Icon>
+);
+export const BellIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4l2-2ZM10 21h4" />
+  </Icon>
+);

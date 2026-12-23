@@ -1287,6 +1287,14 @@ textarea {
   line-height: 1.5;
   resize: vertical;
 }
+/* Our own arrow: the native one sits against the border. */
+select {
+  appearance: none;
+  padding-right: var(--space-12);
+  background: var(--bg-card)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23545459' stroke-width='1.5'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E")
+    no-repeat right var(--space-4) center;
+}
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {

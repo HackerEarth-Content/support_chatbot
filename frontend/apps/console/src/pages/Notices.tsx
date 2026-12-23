@@ -61,7 +61,7 @@ export function Notices({ api }: { api: AdminApi }) {
           <h1>Pinned notices</h1>
           <p className="page-lead">
             The assistant uses a notice when a question is related to it, until it expires: an outage, a known bug, a
-            policy change not yet in the help centre. Add a banner when everyone should see it without asking.
+            policy change not yet in the help centre. Show it in the chat when candidates should be able to read it without asking.
           </p>
         </div>
       </header>
@@ -91,7 +91,7 @@ export function Notices({ api }: { api: AdminApi }) {
             />
             <span className={body.length > limit ? "form-error" : "field-hint"}>
               {body.length} / {limit}
-              {body.length > limit && ". Shorten it to show it as a banner."}
+              {body.length > limit && ". Shorten it to show it in the chat."}
             </span>
           </div>
           <div className="field-row">
@@ -119,8 +119,8 @@ export function Notices({ api }: { api: AdminApi }) {
           <label className="check">
             <input type="checkbox" checked={banner} onChange={(e) => setBanner(e.target.checked)} />
             <span>
-              Show as a banner in the chat
-              <span className="cell-sub">Users see this text word for word at the top of the chat, so write it for them.</span>
+              Show in the chat
+              <span className="cell-sub">Users see this text word for word behind the bell at the top of the chat, so write it for them.</span>
             </span>
           </label>
           <div>

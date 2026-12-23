@@ -82,6 +82,8 @@ export function LineChart({ title, labels, series, format, height = 200, integer
           aria-label={`${title}. Use the arrow keys to read each day.`}
           aria-describedby={active != null ? tooltipId : undefined}
           tabIndex={0}
+          // A click must not focus the chart and ring it; Tab still does, for the arrow keys.
+          onMouseDown={(event) => event.preventDefault()}
           onKeyDown={onKey}
           onBlur={() => setActive(null)}
         >
