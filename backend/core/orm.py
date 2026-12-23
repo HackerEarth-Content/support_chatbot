@@ -35,6 +35,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -305,6 +306,10 @@ class Conversation(Base):
     # the HubSpot ticket created from it. One ticket per conversation.
     handoff_summary: Mapped[str | None] = mapped_column(Text)
     handoff_ticket_id: Mapped[str | None] = mapped_column(String(32))
+    # One ticket attempt at a time, without holding a row lock while HubSpot answers; and since
+    # when an attempt may have made a ticket that we never recorded.
+    handoff_claimed_until: Mapped[datetime | None]
+    handoff_unconfirmed_since: Mapped[datetime | None]
     csat: Mapped[int | None] = mapped_column(SmallInteger)
     kb_snapshot_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("kb_snapshots.id", ondelete="SET NULL")
@@ -344,6 +349,8 @@ class Turn(Base):
             postgresql_where=text("status = 'running'"),
         ),
         Index("ix_turns_user_status", "user_hash", "status"),
+        # A resent message finds its first reply instead of paying for a second one.
+        UniqueConstraint("conversation_id", "client_message_id"),
         _one_of("topic", Topic),
         _one_of("outcome", TurnOutcome),
         # Analytics reads by time, and by topic over time.
@@ -356,6 +363,7 @@ class Turn(Base):
         ForeignKey("conversations.id", ondelete="CASCADE")
     )
     user_hash: Mapped[str] = mapped_column(_SHA256_HEX)
+    client_message_id: Mapped[UUID | None]
     status: Mapped[str] = mapped_column(String(16), server_default=TurnStatus.RUNNING.value)
     created_at: Mapped[datetime] = _created_at()
     finished_at: Mapped[datetime | None]
@@ -894,3 +902,16 @@ class OverviewSummary(Base):
     days: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
     computed_at: Mapped[datetime] = _created_at()
     body: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class Job(Base):
+    """A slow request that answered 202, so any replica can serve the poll."""
+
+    __tablename__ = "jobs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(64))
+    status_code: Mapped[int | None]  # null while it runs
+    body: Mapped[Any] = mapped_column(JSONB, nullable=True)
+    headers: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()

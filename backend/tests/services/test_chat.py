@@ -1,16 +1,21 @@
 """Tests for a chat turn end to end: SSE events, redacted storage, telemetry, degraded mode."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from uuid import uuid4
 
 import anthropic
 import httpx
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from core.auth import Caller
 from core.config import settings
+from core.database import to_psycopg_url
 from core.orm import (
     Conversation,
     Handoff,
@@ -21,7 +26,7 @@ from core.orm import (
     ToolCall,
     Turn,
 )
-from services import handoff, input_guard, service_mode
+from services import chat, handoff, input_guard, runtime_settings, service_mode
 from services.agent import answer_messages
 from services.chat import DEGRADED_INTRO, OFF_REPLY, create_conversation, run_turn
 from services.kb_view import build_view
@@ -569,3 +574,49 @@ async def test_an_unanswered_question_offers_a_person_without_opening_the_form(s
     assert "handoff:no_answer" in dict(events)["done"]["flags"]
     [offer] = await _handoffs(session_factory, conversation)
     assert (offer.trigger, offer.topic) == ("no_answer", "invites")
+
+
+async def test_a_resent_message_gets_the_first_reply(session_factory):
+    caller = Caller("f" * 64)
+    message_id = uuid4()
+    async with session_factory() as session, session.begin():
+        conversation = Conversation(user_hash=caller.user_hash, prompt_version="test")
+        session.add(conversation)
+        await session.flush()
+        first = await chat.start_turn(session, conversation, caller, client_message_id=message_id)
+        again = await chat.start_turn(session, conversation, caller, client_message_id=message_id)
+
+    assert first[1] is True and again == (first[0], False)
+
+
+async def test_simultaneous_messages_cannot_pass_the_per_user_cap(monkeypatch):
+    # Real, separate connections: the rolled-back test session has only one.
+    engine = create_async_engine(to_psycopg_url(settings.DATABASE_URL), pool_size=2)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(runtime_settings, "get", lambda name: 1)
+    caller = Caller(uuid4().hex * 2)
+    conversations = [
+        Conversation(user_hash=caller.user_hash, prompt_version="test") for _ in range(2)
+    ]
+    async with factory() as session, session.begin():
+        session.add_all(conversations)
+
+    async def second():
+        async with factory() as session, session.begin():
+            await chat.start_turn(session, conversations[1], caller)
+
+    try:
+        async with factory() as session, session.begin():
+            await chat.start_turn(session, conversations[0], caller)
+            other = asyncio.create_task(second())
+            await asyncio.wait({other}, timeout=0.5)  # arrives before the first has committed
+        with pytest.raises(HTTPException) as refused:
+            await other
+    finally:
+        async with factory() as session, session.begin():
+            await session.execute(
+                delete(Conversation).where(Conversation.user_hash == caller.user_hash)
+            )
+        await engine.dispose()
+
+    assert refused.value.status_code == 429

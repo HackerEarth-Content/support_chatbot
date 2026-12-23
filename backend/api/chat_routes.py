@@ -76,6 +76,8 @@ class MessageIn(BaseModel):
     timezone: str | None = Field(default=None, max_length=64)
     # The page the widget is open on; only matched against tracked event links, never fetched.
     page_url: str | None = Field(default=None, max_length=2048)
+    # Made by the client per message; resending it follows the first reply.
+    client_message_id: UUID | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -114,6 +116,14 @@ async def _require_view(session: AsyncSession) -> KnowledgeBaseView:
     if view is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Knowledge base not ready")
     return view
+
+
+def _follow(turn_id: UUID, after: int = 0) -> StreamingResponse:
+    return StreamingResponse(
+        follow_turn(db_manager.session_factory, turn_id, after),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+    )
 
 
 def _require_client(request: Request) -> AsyncAnthropic:
@@ -198,6 +208,9 @@ async def send_message(
 ) -> StreamingResponse:
     client = _require_client(request)
     conversation = await _own_conversation(session, conversation_id, caller)
+    # Before the limits below: the first send may be what used the last of them.
+    if sent := await chat.find_turn(session, conversation_id, message.client_message_id):
+        return _follow(sent)
     screenshot = None
     await runtime_settings.refresh(session)
     if message.screenshot:
@@ -228,12 +241,16 @@ async def send_message(
                 headers={"Retry-After": "5"},
             )
         view = await _require_view(session)
-        turn = await chat.start_turn(session, conversation, caller, message.timezone)
+        turn_id, created = await chat.start_turn(
+            session, conversation, caller, message.timezone, message.client_message_id
+        )
         await session.commit()
+        if not created:
+            return _follow(turn_id)
         factory = db_manager.session_factory
         start_turn_stream(
             factory,
-            turn.id,
+            turn_id,
             conversation.id,
             chat.run_turn(
                 factory,
@@ -242,17 +259,13 @@ async def send_message(
                 conversation,
                 caller,
                 message.text,
-                turn.id,
+                turn_id,
                 screenshot,
                 user_timezone=message.timezone,
                 page_url=message.page_url,
             ),
         )
-    return StreamingResponse(
-        follow_turn(factory, turn.id),
-        media_type="text/event-stream",
-        headers=_SSE_HEADERS,
-    )
+    return _follow(turn_id)
 
 
 @router.get("/{conversation_id}/turns/{turn_id}/events")
@@ -272,11 +285,7 @@ async def resume_turn(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Reply not found")
     if after is None:
         after = int(last_event_id) if last_event_id and last_event_id.isdigit() else 0
-    return StreamingResponse(
-        follow_turn(db_manager.session_factory, turn_id, after),
-        media_type="text/event-stream",
-        headers=_SSE_HEADERS,
-    )
+    return _follow(turn_id, after)
 
 
 @router.put("/{conversation_id}/turns/{turn_id}/feedback", status_code=status.HTTP_204_NO_CONTENT)

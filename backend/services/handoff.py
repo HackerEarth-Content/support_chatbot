@@ -13,12 +13,13 @@
 
 The email and the typed details go to the ticket only, never stored here; the `handoffs` table
 keeps the funnel for analytics.
-The HubSpot key here is HUBSPOT_TICKETS_KEY (tickets write), separate from the
+The HubSpot key here is HUBSPOT_TICKETS_WRITE_KEY (tickets write), separate from the
 read-only key the KB sync uses.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -35,6 +36,7 @@ from core.config import settings
 from core.orm import (
     Challenge,
     Conversation,
+    ConversationOutcome,
     Handoff,
     HandoffStatus,
     HandoffTrigger,
@@ -51,6 +53,9 @@ logger = structlog.get_logger(__name__)
 HANDOFF_PROMPT_VERSION = "handoff-summary-2026-12-23.1"
 _HUBSPOT_URL = "https://api.hubapi.com"
 _TIMEOUT_SECONDS = 15
+_TICKET_SECONDS = 5  # the user waits for the ticket: search and create together
+_CLAIM = timedelta(seconds=60)  # longer than a search and a create can take
+_SEARCH_LAG = timedelta(seconds=30)  # a new ticket takes a moment to show up in HubSpot search
 _MAX_TRANSCRIPT_CHARACTERS = 30_000  # newest messages kept when longer
 _INSTRUCTIONS = (
     "Write a handoff note for the HackerEarth support agent taking over this chat. At most 100 "
@@ -176,6 +181,14 @@ async def _mark_outcome(
 class HandoffUnavailableError(Exception):
     """HubSpot is not configured or did not create the ticket."""
 
+    def __init__(self, message: str, *, maybe_created: bool = False) -> None:
+        super().__init__(message)
+        self.maybe_created = maybe_created
+
+
+class HandoffInProgressError(HandoffUnavailableError):
+    """Another request is creating this ticket, or an unconfirmed one is not yet searchable."""
+
 
 async def draft_summary(
     session_factory: async_sessionmaker[AsyncSession],
@@ -237,20 +250,34 @@ async def create_ticket(
     test_reference: str = "",
     details: str = "",
 ) -> tuple[str, bool]:
-    """Returns (ticket id, created). Raises HandoffUnavailableError."""
+    """Returns (ticket id, created). Raises HandoffUnavailableError.
+
+    No transaction is open while HubSpot answers: a claim on the conversation keeps a second
+    request out, and an attempt that may have succeeded is looked up before trying again."""
     try:
-        if not settings.HUBSPOT_TICKETS_KEY:  # still counted: the user pressed Send for nothing
+        if not (
+            settings.HUBSPOT_TICKETS_WRITE_KEY and settings.SUPPORT_PIPELINE_ID
+        ):  # still counted: the user pressed Send for nothing
             raise HandoffUnavailableError("handoff is not configured")
         async with session_factory() as session, session.begin():
-            # The row lock makes a double-click wait for the first ticket instead of making two.
             conversation = await session.get(Conversation, conversation_id, with_for_update=True)
             if conversation.handoff_ticket_id:
                 return conversation.handoff_ticket_id, False
+            now = datetime.now(UTC)
+            if conversation.handoff_claimed_until and conversation.handoff_claimed_until > now:
+                raise HandoffInProgressError("a ticket is already being created")
+            unconfirmed_since = conversation.handoff_unconfirmed_since
+            conversation.handoff_claimed_until = now + _CLAIM
+            conversation.handoff_unconfirmed_since = unconfirmed_since or now
             transcript = await _transcript_in(session, conversation_id)
-            typed = " - ".join(" ".join(t.split()) for t in (test_reference, details) if t)
-            asked = next((ln[6:] for ln in transcript.splitlines() if ln.startswith("user: ")), "")
-            async with _client(http) as hubspot:
-                ticket_id = await _post_ticket(
+        typed = " - ".join(" ".join(t.split()) for t in (test_reference, details) if t)
+        asked = next((ln[6:] for ln in transcript.splitlines() if ln.startswith("user: ")), "")
+        try:
+            async with asyncio.timeout(_TICKET_SECONDS), _client(http) as hubspot:
+                ticket_id = None
+                if unconfirmed_since:
+                    ticket_id = await _find_ticket(hubspot, conversation_id, unconfirmed_since)
+                ticket_id = ticket_id or await _post_ticket(
                     hubspot,
                     subject=typed or asked or "no details given",
                     content=_content(
@@ -260,14 +287,86 @@ async def create_ticket(
                         conversation_id,
                     ),
                 )
+        except TimeoutError:
+            logger.error("handoff_ticket_timed_out", seconds=_TICKET_SECONDS)
+            await _release_claim(session_factory, conversation_id, maybe_created=True)
+            raise HandoffUnavailableError("HubSpot took too long", maybe_created=True) from None
+        except HandoffUnavailableError as error:
+            await _release_claim(
+                session_factory, conversation_id, error.maybe_created or bool(unconfirmed_since)
+            )
+            raise
+        async with session_factory() as session, session.begin():
+            conversation = await session.get(Conversation, conversation_id, with_for_update=True)
             conversation.handoff_ticket_id = ticket_id
+            conversation.handoff_claimed_until = None
+            conversation.handoff_unconfirmed_since = None
+            # The team takes over: the chat is closed, and further messages get 409.
+            conversation.ended_at = conversation.ended_at or datetime.now(UTC)
+            conversation.outcome = ConversationOutcome.ESCALATED
             await _mark_outcome(session, conversation_id, caller, ticket_id)
+    except HandoffInProgressError:
+        raise
     except HandoffUnavailableError:
         async with session_factory() as session, session.begin():
             await _mark_outcome(session, conversation_id, caller, None)
         raise
     logger.info("handoff_ticket_created", ticket_id=ticket_id)
     return ticket_id, True
+
+
+async def _release_claim(
+    session_factory: async_sessionmaker[AsyncSession], conversation_id: UUID, maybe_created: bool
+) -> None:
+    """After a failed attempt. If a ticket may exist, the next one waits until search shows it."""
+    async with session_factory() as session, session.begin():
+        conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+        if maybe_created:
+            conversation.handoff_claimed_until = datetime.now(UTC) + _SEARCH_LAG
+        else:
+            conversation.handoff_claimed_until = None
+            conversation.handoff_unconfirmed_since = None
+
+
+async def _find_ticket(
+    hubspot: httpx.AsyncClient, conversation_id: UUID, since: datetime
+) -> str | None:
+    """The ticket an earlier, unconfirmed attempt made for this conversation, if it did."""
+    marker = f"Conversation id: {conversation_id}"
+    created_from = int((since - timedelta(minutes=5)).timestamp() * 1000)  # clock differences
+    body = {
+        "filterGroups": [
+            {
+                "filters": [
+                    {"propertyName": "createdate", "operator": "GTE", "value": str(created_from)},
+                    {
+                        "propertyName": "hs_pipeline",
+                        "operator": "EQ",
+                        "value": settings.SUPPORT_PIPELINE_ID,
+                    },
+                ]
+            }
+        ],
+        "properties": ["content"],
+        "limit": 100,
+    }
+    try:
+        while True:
+            response = await hubspot.post("/crm/v3/objects/tickets/search", json=body)
+            response.raise_for_status()
+            page = response.json()
+            for ticket in page["results"]:
+                if (ticket["properties"].get("content") or "").rstrip().endswith(marker):
+                    return str(ticket["id"])
+            after = page.get("paging", {}).get("next", {}).get("after")
+            if not after:
+                return None
+            body["after"] = after
+    except (httpx.HTTPError, ValueError, KeyError) as error:
+        status_code = getattr(getattr(error, "response", None), "status_code", None)
+        logger.error("handoff_ticket_search_failed", status=status_code)
+        # Creating without knowing could make a second ticket.
+        raise HandoffUnavailableError("could not check for a ticket", maybe_created=True) from error
 
 
 async def add_note(
@@ -303,7 +402,7 @@ async def add_note(
 
 def _client(http: httpx.AsyncClient | None) -> httpx.AsyncClient:
     client = http or httpx.AsyncClient(base_url=_HUBSPOT_URL, timeout=_TIMEOUT_SECONDS)
-    client.headers["Authorization"] = f"Bearer {settings.HUBSPOT_TICKETS_KEY}"
+    client.headers["Authorization"] = f"Bearer {settings.HUBSPOT_TICKETS_WRITE_KEY}"
     return client
 
 
@@ -312,7 +411,7 @@ async def _post_ticket(hubspot: httpx.AsyncClient, *, subject: str, content: str
         "properties": {
             "subject": f"Candidate chat handoff: {subject[:80]}",
             "content": content,
-            "hs_pipeline": settings.HUBSPOT_TICKET_PIPELINE,
+            "hs_pipeline": settings.SUPPORT_PIPELINE_ID,
             "hs_pipeline_stage": settings.HUBSPOT_TICKET_STAGE,
         },
     }
@@ -324,7 +423,12 @@ async def _post_ticket(hubspot: httpx.AsyncClient, *, subject: str, content: str
         # The status only: HubSpot error bodies can echo the ticket text back.
         status_code = getattr(getattr(error, "response", None), "status_code", None)
         logger.error("handoff_ticket_failed", status=status_code)
-        raise HandoffUnavailableError("ticket was not created") from error
+        # A refusal or no connection made nothing; a timeout or server error may have.
+        refused = status_code is not None and status_code < 500
+        unsent = isinstance(error, httpx.ConnectError | httpx.ConnectTimeout)
+        raise HandoffUnavailableError(
+            "ticket was not created", maybe_created=not (refused or unsent)
+        ) from error
 
 
 async def _transcript(session_factory: async_sessionmaker[AsyncSession], conversation_id: UUID):

@@ -132,6 +132,8 @@ export class ChatApi {
     };
     const onEvent = (eventId: number) => (lastEventId = Math.max(lastEventId, eventId));
 
+    // The same id on every attempt, so sending again never makes a second reply.
+    const clientMessageId = crypto.randomUUID();
     const post = async (refresh: boolean) =>
       this.stream(
         `${this.base}/v1/conversations/${conversationId}/messages`,
@@ -140,6 +142,7 @@ export class ChatApi {
           // The time zone lets the bot state deadlines in the user's local time.
           body: JSON.stringify({
             ...body,
+            client_message_id: clientMessageId,
             timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             page_url: new URLSearchParams(location.search).get("page"),
           }),
@@ -149,15 +152,19 @@ export class ChatApi {
         onEvent,
         signal,
       );
-    try {
+    // A stream lost before its first event is sent once more; after that it is resumed.
+    for (let attempt = 0; attempt < 2 && turnId === null; attempt++) {
       try {
-        await post(false);
+        try {
+          await post(false);
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 401)) throw error;
+          await post(true); // refused before anything ran, so sending again is safe
+        }
+        break;
       } catch (error) {
-        if (!(error instanceof ApiError && error.status === 401)) throw error;
-        await post(true); // refused before anything ran, so sending again is safe
+        if (error instanceof ApiError || signal.aborted) throw error;
       }
-    } catch (error) {
-      if (error instanceof ApiError || signal.aborted) throw error;
     }
     if (finished) return;
     if (turnId === null) throw new Error("connection_lost");

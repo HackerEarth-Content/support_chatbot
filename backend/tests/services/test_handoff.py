@@ -1,5 +1,6 @@
 """A confirmed handoff becomes one HubSpot ticket."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -41,7 +42,7 @@ def _hubspot(requests, ticket_status=201):
 
 @pytest.fixture(autouse=True)
 def _tickets_key(monkeypatch):
-    monkeypatch.setattr(settings, "HUBSPOT_TICKETS_KEY", "test-key")
+    monkeypatch.setattr(settings, "HUBSPOT_TICKETS_WRITE_KEY", "test-key")
 
 
 async def test_confirmed_handoff_creates_one_ticket(session_factory):
@@ -64,6 +65,7 @@ async def test_confirmed_handoff_creates_one_ticket(session_factory):
     assert [path for path, _ in requests] == ["/crm/v3/objects/tickets"]
     ticket = requests[0][1]
     assert "associations" not in ticket
+    assert ticket["properties"]["hs_pipeline"] == settings.SUPPORT_PIPELINE_ID
     content = ticket["properties"]["content"]
     assert content.startswith(
         f"Candidate chat handoff. Reply to: {_EMAIL} (typed by the user, not verified)."
@@ -73,6 +75,7 @@ async def test_confirmed_handoff_creates_one_ticket(session_factory):
     async with session_factory() as session:
         stored = await session.get(Conversation, conversation.id)
     assert stored.handoff_ticket_id == "5551"
+    assert stored.ended_at is not None and stored.outcome == "escalated"
 
 
 @pytest.mark.parametrize("status", [200, 500])
@@ -120,7 +123,7 @@ async def test_failed_ticket_is_reported_and_can_be_retried(session_factory):
 
 
 async def test_handoff_needs_the_tickets_key(session_factory, monkeypatch):
-    monkeypatch.setattr(settings, "HUBSPOT_TICKETS_KEY", "")
+    monkeypatch.setattr(settings, "HUBSPOT_TICKETS_WRITE_KEY", "")
     conversation = await _conversation(session_factory)
     with pytest.raises(handoff.HandoffUnavailableError):
         await handoff.create_ticket(session_factory, conversation.id, _CALLER, contact_email=_EMAIL)
@@ -248,7 +251,7 @@ async def test_the_report_counts_offers_forms_and_tickets(session_factory):
 async def test_sending_without_hubspot_configured_counts_as_a_failed_ticket(
     session_factory, monkeypatch
 ):
-    monkeypatch.setattr(settings, "HUBSPOT_TICKETS_KEY", "")
+    monkeypatch.setattr(settings, "HUBSPOT_TICKETS_WRITE_KEY", "")
     conversation = await _empty_conversation(session_factory)
 
     with pytest.raises(handoff.HandoffUnavailableError):
@@ -272,3 +275,85 @@ async def test_no_note_is_drafted_by_the_model_when_the_kill_switch_is_on(
     note = await handoff.draft_summary(session_factory, client, uuid4(), _CALLER)
 
     assert note is None
+
+
+def _flaky_hubspot(paths, tickets, create_status):
+    """Creates the ticket even when it answers with an error, as a timed-out request can."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/search"):
+            results = [{"id": "7", "properties": {"content": content}} for content in tickets]
+            return httpx.Response(200, json={"results": results})
+        if create_status < 400 or create_status >= 500:
+            tickets.append(json.loads(request.content)["properties"]["content"])
+        return httpx.Response(create_status, json={"id": "7"})
+
+    return httpx.AsyncClient(base_url="https://hubspot.test", transport=httpx.MockTransport(handle))
+
+
+async def _send(session_factory, conversation, http):
+    return await handoff.create_ticket(
+        session_factory, conversation.id, _CALLER, http, contact_email=_EMAIL
+    )
+
+
+async def _end_claim(session_factory, conversation):
+    async with session_factory() as session, session.begin():
+        stored = await session.get(Conversation, conversation.id)
+        stored.handoff_claimed_until = None
+
+
+async def test_an_unconfirmed_ticket_is_found_instead_of_created_again(session_factory):
+    conversation = await _conversation(session_factory)
+    paths, tickets = [], []
+    with pytest.raises(handoff.HandoffUnavailableError):
+        await _send(session_factory, conversation, _flaky_hubspot(paths, tickets, 500))
+    with pytest.raises(handoff.HandoffInProgressError):  # too soon to be searchable
+        await _send(session_factory, conversation, _flaky_hubspot(paths, tickets, 201))
+    await _end_claim(session_factory, conversation)
+
+    result = await _send(session_factory, conversation, _flaky_hubspot(paths, tickets, 201))
+
+    assert result == ("7", True) and len(tickets) == 1
+    assert paths == ["/crm/v3/objects/tickets", "/crm/v3/objects/tickets/search"]
+
+
+async def test_a_refused_ticket_is_retried_at_once(session_factory):
+    conversation = await _conversation(session_factory)
+    paths, tickets = [], []
+    with pytest.raises(handoff.HandoffUnavailableError):
+        await _send(session_factory, conversation, _flaky_hubspot(paths, tickets, 400))
+
+    await _send(session_factory, conversation, _flaky_hubspot(paths, tickets, 201))
+
+    assert paths == ["/crm/v3/objects/tickets"] * 2
+
+
+async def test_a_slow_hubspot_is_given_up_on_and_checked_before_the_next_create(
+    session_factory, monkeypatch
+):
+    monkeypatch.setattr(handoff, "_TICKET_SECONDS", 0.05)
+    conversation = await _conversation(session_factory)
+
+    async def slow(request):
+        await asyncio.sleep(5)
+
+    http = httpx.AsyncClient(base_url="https://hubspot.test", transport=httpx.MockTransport(slow))
+    with pytest.raises(handoff.HandoffUnavailableError):
+        await _send(session_factory, conversation, http)
+
+    async with session_factory() as session:
+        stored = await session.get(Conversation, conversation.id)
+    assert stored.handoff_unconfirmed_since is not None
+
+
+async def test_no_ticket_is_created_without_a_pipeline(session_factory, monkeypatch):
+    monkeypatch.setattr(settings, "SUPPORT_PIPELINE_ID", "")
+    conversation = await _conversation(session_factory)
+    requests = []
+
+    with pytest.raises(handoff.HandoffUnavailableError):
+        await _send(session_factory, conversation, _hubspot(requests))
+
+    assert requests == []

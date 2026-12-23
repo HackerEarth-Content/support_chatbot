@@ -16,6 +16,7 @@ from sqlalchemy.pool import NullPool
 from testcontainers.community.postgres import PostgresContainer
 
 os.environ.setdefault("HUBSPOT_SERVICE_KEY", "test-token")
+os.environ["SUPPORT_PIPELINE_ID"] = "0"
 
 _postgres = PostgresContainer("postgres:18", driver=None).start()
 # Environment beats .env, so the app, the migrations and every engine in tests use this database.

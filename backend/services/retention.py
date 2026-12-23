@@ -6,7 +6,7 @@
   metrics and abuse handling)
 - conversation metadata (cascading to anything left under it) and model/tool call rows after
   METADATA_RETENTION_DAYS; security events after SECURITY_EVENT_RETENTION_DAYS
-- rate-limit windows after two days
+- rate-limit windows after two days, finished or abandoned jobs after one
 - turns still "running" long after any reply could take (a crashed replica) are marked failed,
   which also frees their conversation for new messages
 """
@@ -22,6 +22,7 @@ from core.config import settings
 from core.orm import (
     Conversation,
     Feedback,
+    Job,
     LlmCall,
     Message,
     RateLimitWindow,
@@ -33,6 +34,7 @@ from core.orm import (
 
 STALE_TURN_MINUTES = 15
 _RATE_WINDOW_KEEP = timedelta(days=2)
+_JOB_KEEP = timedelta(days=1)
 
 
 async def purge_expired(session_factory: async_sessionmaker[AsyncSession]) -> dict[str, int]:
@@ -72,6 +74,7 @@ async def purge_expired(session_factory: async_sessionmaker[AsyncSession]) -> di
                 < datetime.now(UTC).replace(tzinfo=None) - _RATE_WINDOW_KEEP
             )
         )
+        jobs = await session.execute(delete(Job).where(Job.created_at < func.now() - _JOB_KEEP))
         stale = await session.execute(
             update(Turn)
             .where(
@@ -87,5 +90,6 @@ async def purge_expired(session_factory: async_sessionmaker[AsyncSession]) -> di
         "llm_calls": llm_calls.rowcount,
         "security_events": security_events.rowcount,
         "rate_limit_windows": windows.rowcount,
+        "jobs": jobs.rowcount,
         "stale_turns": stale.rowcount,
     }

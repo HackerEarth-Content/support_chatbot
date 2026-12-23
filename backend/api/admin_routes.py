@@ -160,7 +160,7 @@ async def system_health() -> dict:
             "sync": sync and {"status": sync.status, "finished_at": sync.finished_at},
             "failed_pages": [{"id": i, "title": title} for i, title in failed_pages],
             "tickets": {
-                "connected": bool(settings.HUBSPOT_TICKETS_KEY),
+                "connected": bool(settings.HUBSPOT_TICKETS_WRITE_KEY),
                 "enabled": runtime_settings.enabled("HANDOFF_ENABLED"),
                 "sent": counts.get(HandoffStatus.TICKET_CREATED, 0),
                 "failed": counts.get(HandoffStatus.FAILED, 0),

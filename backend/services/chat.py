@@ -67,13 +67,14 @@ from services.agent import (
 )
 from services.kb_view import KnowledgeBaseView
 from services.pricing import cost_usd
-from services.redaction import aredact, redact
+from services.redaction import aredact
 from services.screenshots import Screenshot
 
 logger = structlog.get_logger(__name__)
 
 _HISTORY_MESSAGES = history_summary.HISTORY_MESSAGES  # older ones: summarised
 _DEGRADED_LINKS = 3
+_USER_LOCK_SPACE = 1  # first key of the per-user advisory lock
 _MAX_STORED_ARGUMENT_CHARACTERS = 2000
 _MAX_EXCERPT_CHARACTERS = 500
 WITHHELD_INTRO = (
@@ -141,14 +142,35 @@ async def _with_limit(
     return flags
 
 
+async def find_turn(
+    session: AsyncSession, conversation_id: UUID, client_message_id: UUID | None
+) -> UUID | None:
+    """The reply already started for this message, if the client is sending it again."""
+    if client_message_id is None:
+        return None
+    return await session.scalar(
+        select(Turn.id).where(
+            Turn.conversation_id == conversation_id, Turn.client_message_id == client_message_id
+        )
+    )
+
+
 async def start_turn(
     session: AsyncSession,
     conversation: Conversation,
     caller: Caller,
     user_timezone: str | None = None,
-) -> Turn:
-    """Claims the conversation for one reply. 429 if the user already has too many replies
-    running anywhere; 409 if this conversation already has one (the unique index decides)."""
+    client_message_id: UUID | None = None,
+) -> tuple[UUID, bool]:
+    """Claims the conversation for one reply; returns (turn id, created). 429 if the user already
+    has too many replies running anywhere; 409 if this conversation already has one (the unique
+    index decides)."""
+    # Held until commit: one user's simultaneous messages are counted one after another.
+    await session.execute(
+        select(func.pg_advisory_xact_lock(_USER_LOCK_SPACE, func.hashtext(caller.user_hash)))
+    )
+    if existing := await find_turn(session, conversation.id, client_message_id):
+        return existing, False
     running = await session.scalar(
         select(func.count())
         .select_from(Turn)
@@ -157,14 +179,17 @@ async def start_turn(
     if running >= runtime_settings.get("MAX_RUNNING_TURNS_PER_USER"):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many replies in progress")
     turn = Turn(
-        conversation_id=conversation.id, user_hash=caller.user_hash, user_timezone=user_timezone
+        conversation_id=conversation.id,
+        user_hash=caller.user_hash,
+        user_timezone=user_timezone,
+        client_message_id=client_message_id,
     )
     session.add(turn)
     try:
         await session.flush()
     except IntegrityError:
         raise HTTPException(status.HTTP_409_CONFLICT, "A reply is already in progress") from None
-    return turn
+    return turn.id, True
 
 
 def cited_article_ids(
@@ -200,8 +225,8 @@ def withheld_answer(view: KnowledgeBaseView, read_ids: list[str], user_text: str
     return WITHHELD_INTRO + links
 
 
-def _stored_arguments(arguments: dict) -> dict:
-    text = redact(json.dumps(arguments, ensure_ascii=False, default=str))
+async def _stored_arguments(arguments: dict) -> dict:
+    text = await aredact(json.dumps(arguments, ensure_ascii=False, default=str))
     if len(text) > _MAX_STORED_ARGUMENT_CHARACTERS:
         return {"truncated": text[:_MAX_STORED_ARGUMENT_CHARACTERS]}
     return json.loads(text)
@@ -739,15 +764,17 @@ async def _store_turn(
             total_cost += row.cost_usd
             await session.flush()
             session.add_all(
-                ToolCall(
-                    llm_call_id=row.id,
-                    tool_name=tool.tool_name,
-                    arguments_redacted=_stored_arguments(tool.arguments),
-                    succeeded=tool.succeeded,
-                    error=tool.error,
-                    latency_ms=tool.latency_ms,
-                )
-                for tool in call.tool_calls
+                [
+                    ToolCall(
+                        llm_call_id=row.id,
+                        tool_name=tool.tool_name,
+                        arguments_redacted=await _stored_arguments(tool.arguments),
+                        succeeded=tool.succeeded,
+                        error=tool.error,
+                        latency_ms=tool.latency_ms,
+                    )
+                    for tool in call.tool_calls
+                ]
             )
         if turn_id is not None:
             await session.execute(

@@ -39,7 +39,8 @@ const MAX_POLL_MS = 15 * 60_000;
 export async function requestJob<T>(url: string, init: RequestInit, jobUrl: (jobId: string) => string): Promise<T> {
   let response = await fetch(url, init);
   const started = Date.now();
-  for (let wait = 1000; response.status === 202; wait = Math.min(4000, wait + 1000)) {
+  // Every second while an answer is likely soon (a ticket takes at most 5 s), then slower.
+  for (let wait = 1000; response.status === 202; wait = Date.now() - started < 6000 ? 1000 : Math.min(4000, wait + 1000)) {
     const { job_id } = (await response.json()) as { job_id: string };
     if (Date.now() - started > MAX_POLL_MS) throw new ApiError(504, "This is taking too long. Try again later.");
     await new Promise((resolve) => setTimeout(resolve, wait));

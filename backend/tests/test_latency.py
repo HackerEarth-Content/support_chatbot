@@ -106,7 +106,7 @@ async def test_every_route_starts_its_response_within_budget(seeded, monkeypatch
         "IDENTITY_HASH_KEY": "k" * 32,
         "CHAT_JWT_SECRET": "s" * 32,
         "TURNSTILE_SECRET_KEY": "",
-        "HUBSPOT_TICKETS_KEY": "test",
+        "HUBSPOT_TICKETS_WRITE_KEY": "test",
     }.items():
         monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(

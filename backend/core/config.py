@@ -22,11 +22,11 @@ class Settings(BaseSettings):
 
     # HubSpot private-app token with Knowledge Base read access.
     HUBSPOT_SERVICE_KEY: str
-    # Handoff tickets: a separate private-app key with tickets write + contacts read, so the KB
-    # sync key stays read-only. "" = handoff not configured (503). Pipeline and stage ids come
-    # from HubSpot (the default support pipeline is "0", its "New" stage "1").
-    HUBSPOT_TICKETS_KEY: str = ""
-    HUBSPOT_TICKET_PIPELINE: str = "0"
+    # Handoff tickets: a separate private-app key with the tickets scope, so the KB sync key stays
+    # read-only. Tickets go to SUPPORT_PIPELINE_ID only, in that pipeline's stage below (ids come
+    # from HubSpot). No key or pipeline = handoff not configured (503).
+    HUBSPOT_TICKETS_WRITE_KEY: str = ""
+    SUPPORT_PIPELINE_ID: str = ""
     HUBSPOT_TICKET_STAGE: str = "1"
     ANTHROPIC_API_KEY: str = ""
 
