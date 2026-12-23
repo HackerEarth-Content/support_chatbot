@@ -12,7 +12,7 @@ packages/brand/   @support/brand: design tokens, icons, the JSON fetch helper
 
 - **Chat widget** (`apps/widget`): runs in an iframe that `embed.js` adds to the host page.
   Replies stream (`@microsoft/fetch-event-source`, because `EventSource` can't send the bearer
-  token); customers' replies resume after a dropped connection; the message POST is never
+  token); replies resume after a dropped connection; the message POST is never
   retried. Markdown is sanitised with DOMPurify (tag allowlist, https links only, no images).
   Screenshots: paste, drop or attach (PNG, JPEG, WebP), downscaled in the browser to 1568 px.
 - **Ops console** (`apps/console`): overview, review queue with verdicts, help-centre snapshots
@@ -30,14 +30,13 @@ packages/brand/   @support/brand: design tokens, icons, the JSON fetch helper
   HackerEarthSupport.mount({
     widgetUrl: "https://<widget host>/widget.html",
     apiBase: "https://<api host>",
-    getToken: async () => (await fetch("/api/support-token")).text(), // the platform's signed chat JWT
-    supportUrl: "https://<support page>", // shown to candidates when the assistant can't help
+    supportUrl: "https://<support page>", // shown when the assistant can't help
   });
 </script>
 ```
 
-The token travels to the iframe by `postMessage`, checked against the host's origin on both
-sides; the widget asks again when the API returns 401.
+The widget gets its own anonymous session from the API, after the Cloudflare Turnstile check
+when one is configured, and keeps it for the tab; the host page passes no identity.
 
 ## Development
 
@@ -49,8 +48,7 @@ pnpm typecheck && pnpm test && pnpm build   # every package
 ```
 
 Both dev servers proxy `/v1` to the API on 127.0.0.1:8000. `apps/widget/demo.html`
-(development only, not built) is a stand-in host page: `/demo.html?open`, which gets a test
-token from the development API (or pass `#token=<chat JWT>`).
+(development only, not built) is a stand-in host page: `/demo.html?open`.
 
 ## The whole application with Docker Compose
 
@@ -65,17 +63,16 @@ docker compose up -d --build
 | http://localhost:8080 | ops console: sign in with your work email and `ADMIN_API_TOKEN` |
 | http://localhost:8081 | a test page with the chat widget (bottom right) |
 | http://localhost:8000 | API (`/docs` in development) |
-| localhost:6380 | Redis |
 
 Migrations run before the API starts. `DATABASE_URL` must be reachable from inside the
 containers: `localhost` there is the container itself, so for a database on this machine use
 `host.docker.internal`. Set that form as `COMPOSE_DATABASE_URL` in `backend/.env` and keep
 `DATABASE_URL` as `localhost` for running things on the host; compose prefers the former.
 
-The widget test page signs its own chat token through `POST /v1/dev/chat-token`, which exists
-only while `ENVIRONMENT=development` (the compose default). To deploy, set
-`ENVIRONMENT=production`, build the widget without `WITH_DEMO`, and set `FRAME_ANCESTORS` to the
-platform's origins.
+The widget gets an anonymous session from `POST /v1/session`; in development with no Turnstile
+keys there is no bot check. To deploy, set `ENVIRONMENT=production`, `TURNSTILE_SITE_KEY` and
+`TURNSTILE_SECRET_KEY`, build the widget without `WITH_DEMO`, and set `FRAME_ANCESTORS` to the
+sites that embed it.
 
 ## The console in production
 
@@ -95,8 +92,9 @@ elsewhere instead, build with `VITE_API_BASE=<api origin>` and add that origin t
 ## Serving (headers to set)
 
 - Widget pages: `Content-Security-Policy: default-src 'self'; connect-src <api origin>;
-  img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors <platform and
-  community origins>`.
+  script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com;
+  img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors <embedding
+  sites>`.
 - Console: set by its nginx config (`frame-ancestors 'none'`, `connect-src 'self'`). Keep it
   off the public internet (VPN or SSO proxy) until the console has SSO.
 - The API's `CORS_ALLOWED_ORIGINS` must list the widget's and the console's origins.

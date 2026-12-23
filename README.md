@@ -38,8 +38,9 @@ flowchart TD
    then the form opens. The candidate confirms the note before anything is sent.
 6. **Feedback.** One "Did this solve your issue?" per chat; the answer closes the chat.
 
-Candidates' message text is **never stored**. Recent turns live in memory (or Redis without
-persistence) for follow-up questions. Counts, topics and costs are stored without text.
+There are no accounts: every chat is an anonymous session. Questions and answers are stored with
+personal details removed and deleted after 90 days (`TRANSCRIPT_RETENTION_DAYS`), so a reload
+keeps the chat and support can read what went wrong. Screenshots are never stored.
 
 ### Which help articles it can use
 
@@ -70,8 +71,22 @@ pages render in the browser and are **not supported yet**.
 
 ### Admin console
 
-Overview, issues, review queue, help-centre snapshots and blocklist, pinned notices, challenges,
-handoffs (why, about what, and whether a ticket was created), kill switch, settings, audit log.
+Overview, issues (urgent, unanswered and repeated, raised to support repeatedly, each with its
+replies; an article outline to copy), help-centre snapshots and blocklist, pinned notices,
+challenges, handoffs (about what, and whether a ticket was created), kill switch and feature
+switches, settings, audit log by month, week and day. Light and dark theme.
+
+### Speed
+
+Every API route starts its response within 250 ms (p95). Slow work (handoff send, event
+add, refresh and feed, question analysis, article outline) answers `202 {"job_id"}` when it isn't
+ready at once; poll `GET /v1/conversations/{id}/jobs/{job_id}` or `GET /v1/admin/jobs/{job_id}`.
+Jobs live in the API process, so run one replica or move them to a table first. The 30 and 90 day
+overviews are stored (`overview_summaries`) and recomputed every 5 minutes. Slower responses are
+logged as `slow_request`. `uv run pytest tests/test_latency.py -s` (from `backend/`) seeds 90 days
+at 300 conversations a day and prints each route's p95, with models, HubSpot and page fetches
+replaced by slow stand-ins. A 5 MB photo-like screenshot can take about 300 ms; an ordinary
+screenshot takes about 100 ms. The Cloudflare bot check is an outside call and isn't measured.
 
 ## Before going live
 
@@ -100,26 +115,26 @@ backend/                     Python 3.13+ · FastAPI · SQLAlchemy 2 (async) · 
     scheduler.py             scheduled jobs started by main.py (KB sync every 15 min)
     logging.py               structlog: JSON outside development
     http_retry.py            retry policy for external APIs (HubSpot)
-    auth.py                  chat caller identity from the widget's signed JWT; keyed user/IP hashes
+    auth.py                  anonymous session tokens; keyed session/IP hashes
     request_limits.py        request body size cap (413)
   api/                       HTTP layer only: thin routers that call services
     health_routes.py         /health (liveness), /ready (DB up + active KB snapshot)
     admin_routes.py          ops console API (ADMIN_API_TOKEN + X-Admin-Actor): overview, review queue,
                              controls, audit log, data erasure
+    session_routes.py        /v1/session: anonymous sessions behind the bot check
     chat_routes.py           /v1/conversations: start, transcript, send (reply streams as SSE)
   services/                  business logic used by routers
     knowledge_base.py        reads the active KB snapshot (sections, table of contents)
     kb_view.py               per-snapshot in-memory view: sections, ToC, BM25 index
     retrieval.py             BM25 keyword search over sections
-    router.py                Claude table-of-contents router (offline evals only)
     agent.py                 chat agent: read_sections / search_kb / read_challenge, support policies
     challenges.py            live events: status and countdowns computed per message
     handoff.py               handoff rules, HubSpot tickets, handoff report
     feedback.py              thumbs and the one review per chat
-    chat.py                  chat turns: storage by audience, llm/tool telemetry, degraded mode
+    chat.py                  chat turns: redacted storage, llm/tool telemetry, degraded mode
     turn_stream.py           SSE transport: background replies, numbered events, resume
-    rate_limit.py            per user / IP / tenant / global request limits (Postgres)
-    erasure.py               deletes one user's data on request
+    rate_limit.py            per session / IP / global request limits (Postgres)
+    erasure.py               deletes one session's data on request
     alerts.py                severity-1 security and spend-spike alerts
     retention.py             purges expired transcripts, resume events, counters
     output_guard.py          stream filter (links, PII, canary) and grounding check
@@ -136,7 +151,7 @@ backend/                     Python 3.13+ · FastAPI · SQLAlchemy 2 (async) · 
     fetching.py              allowed links, redirects, events feed
     extraction.py            timeline and facts, checked against the page
     pipeline.py              add, re-check, review, archive
-  evals/                     offline evaluation: golden set, red-team set, retrieval comparison,
+  evals/                     offline evaluation: golden set, red-team set,
                              input guard accuracy, chat latency benchmark;
                              not in the Docker image
   migrations/                Alembic (created by `alembic init`; revisions by autogenerate only)
@@ -159,56 +174,56 @@ uv run alembic upgrade head          # migrates the database in DATABASE_URL
 uv run pytest                        # own throwaway Postgres container (needs Docker), never DATABASE_URL
 uv run uvicorn main:app --reload     # first KB sync runs on startup; then GET /ready
 uv run pre-commit install            # ruff on every commit
-docker compose up -d --build         # redis → migrate → api, console, widget (see below)
+docker compose up -d --build         # migrate → api, console, widget (see below)
 ```
 
 ## Chat API
 
 Set `ANTHROPIC_API_KEY`, `CHAT_JWT_SECRET` and `IDENTITY_HASH_KEY` in `backend/.env` (random,
 32+ bytes each; keep the hash key stable); without them the chat routes return 503. Set one
-`PROMPT_CANARY` per deployment so replicas share the prompt cache. The widget's backend signs a
-short-lived HS256 JWT per session (claims: `sub`, `persona`, `channel`, `tenant_id`, `exp`, and
-for customers optionally `email`, used only to link a handoff ticket to their HubSpot contact;
-see `core/auth.py`) and sends it as a bearer token.
+`PROMPT_CANARY` per deployment so replicas share the prompt cache.
+
+The widget gets its own token: `GET /v1/session` -> `{"turnstile_site_key"}`, then
+`POST /v1/session {"turnstile_token"?}` -> `{"token"}`, an HS256 JWT for a random session id,
+valid 24 hours, sent as a bearer token. With `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`
+(Cloudflare Turnstile) set, a session needs a passed bot check; with `ENVIRONMENT=production`
+both keys are required (503 without). New sessions are limited per IP.
 
 ```
-POST /v1/conversations                           -> 201 {"id", "resumable"}
+POST /v1/conversations                           -> 201 {"id"}
 POST /v1/conversations/{id}/messages             {"text", "screenshot"?, "timezone"?, "page_url"?}
                                                  -> text/event-stream
-GET  /v1/conversations/{id}/messages             transcript (customers only)
-GET  /v1/conversations/{id}/turns/{turn}/events  resume (customers only; Last-Event-ID or ?after=)
+GET  /v1/conversations/{id}/messages             transcript
+GET  /v1/conversations/{id}/turns/{turn}/events  resume (Last-Event-ID or ?after=)
 
-id: 1  event: metadata  {"conversation_id", "turn_id", "resumable"}
+id: 1  event: metadata  {"conversation_id", "turn_id"}
 id: 2  event: status    {"tool": "read_sections"}        (while it reads the help centre)
 id: n  event: text      {"delta": "..."}                 (answer, streamed)
        event: sources   [{"article_id", "title", "url"}]
-       event: done      {"message_id", "flags"}          (message_id null for community users)
+       event: done      {"message_id", "flags"}
        event: error     {"message"}                      (unexpected failure)
 ": keep-alive" comment every 15 s
 ```
 
 Use a fetch-based SSE client in the widget (e.g. `@microsoft/fetch-event-source`): native
-`EventSource` cannot POST or send the bearer token. On a dropped stream, customers reconnect to
-the resume route with the last `id` received. Errors: 401 bad token, 403 community user on a
-customer-only route, 404 not your conversation, 409 reply already running / conversation ended,
+`EventSource` cannot POST or send the bearer token. On a dropped stream, reconnect to
+the resume route with the last `id` received. Errors: 401 bad or expired token, 404 not your conversation, 409 reply already running / conversation ended,
 413 body too large, 429 rate or concurrency limit (`Retry-After`), 503 this server is at
 `MAX_RUNNING_TURNS_PER_PROCESS` (`Retry-After`), 422 screenshot not a readable image. Messages
-are at most 2,000 characters. Customers' transcripts and reply events are stored (redacted);
-candidates' message text is never stored.
+are at most 2,000 characters. Transcripts and reply events are stored redacted.
 
 **Screenshots.** Optional on a message: PNG, JPEG or WebP, base64, at most 5 MB (the
 send-message route alone accepts bodies up to 7 MB). Each one is re-encoded as PNG at most
 1568 px a side (metadata such as GPS dropped) and shown to the input guard and the agent with
-that message only. Candidates' screenshots are never stored; customers' are kept 30 days in S3
-(`SCREENSHOT_BUCKET`, SSE-KMS; add a 30-day expiry lifecycle rule as a backstop), deleted by the
-daily purge and by erasure. Without a bucket they go to `SCREENSHOT_LOCAL_DIR` (development).
+that message only. Screenshots are never stored.
 
-**Handoff to support.** `POST /v1/conversations/{id}/handoff/draft` returns
-`{"summary", "email_required"}`; `POST /v1/conversations/{id}/handoff {"summary",
-"contact_email"?}` creates a HubSpot ticket with the redacted transcript (201 `{"ticket_id"}`;
-again returns the same ticket, 200). `contact_email` is needed when the token carries no email; a typed address is marked unverified
-and never linked to a HubSpot contact.
-Needs `HUBSPOT_TICKETS_KEY`, a private-app key with tickets write and contacts read. Erasure
+**Handoff to support.** `POST /v1/conversations/{id}/handoff/form` records that the form was
+opened and returns `{"test_reference"}`; `POST /v1/conversations/{id}/handoff {"contact_email",
+"test_reference"?, "details"?}` creates a HubSpot ticket with the redacted transcript (201
+`{"ticket_id"}`; again returns the same ticket, 200), then adds a short model-written note to it.
+The typed address is marked unverified, goes to the ticket only and is never linked to a HubSpot
+contact.
+Sending answers `202 {"job_id"}` when slow (see Speed). Needs `HUBSPOT_TICKETS_KEY`, a private-app key with tickets write. Erasure
 does not delete tickets already in HubSpot. Limits are in `services/rate_limit.py`, retention
 periods in `core/config.py`.
 
@@ -221,9 +236,9 @@ articles cited, cost and timings, with no message text, for every audience.
 most asked topics, outcomes and resolved rate per topic (resolved only from the user's own
 answer, shown with the response rate), most cited articles with their ratings, weakest topics,
 documentation gaps, cost and latency per topic, a daily health line (volume, speed, cost,
-failure rates) and usage per company. Point a dashboard tool at the same SQL.
+failure rates). Point a dashboard tool at the same SQL.
 
-**Long conversations.** The agent sees the last 20 messages. For customers, older messages are
+**Long conversations.** The agent sees the last 20 messages. Older messages are
 folded into a short summary by Haiku after the reply, and the next turn gets it.
 
 **Kill switch and spend cap.** `PUT /v1/admin/mode {"mode": "normal"|"search_only"|"off",
@@ -237,10 +252,13 @@ and today's spend.
 widget, served by `GET /v1/conversations/banners`), article blocklist (`/v1/admin/blocked-articles/{id}`), KB rollback
 (`/v1/admin/kb/snapshots/{id}/activate`, which pauses new-content activation until
 `PUT /v1/admin/kb/activation {"paused": false}`).
+Feature switches: `GET /v1/admin/controls` (switches and mode history),
+`PUT /v1/admin/controls/switches/{SCREENSHOTS_ENABLED|HANDOFF_ENABLED|DAILY_EVENT_SYNC_ENABLED}
+{"enabled"}`.
 
 **Events and handoffs** (admin token): `GET|POST /v1/admin/challenges`, `GET .../feed`,
 `GET .../{id}`, `POST .../{id}/refresh`, `POST .../{id}/versions/{vid}/approve|reject`,
-`PUT .../{id}/state`; `GET /v1/admin/handoffs?days=30`.
+`PUT .../{id}/state`, `PUT .../{id}/updates` (organiser updates the page lacks); `GET /v1/admin/handoffs?days=30`.
 
 **Ops console API.** Every admin change must send `X-Admin-Actor: <work email>` (422 without
 it) and is written to the audit log (`admin_actions`) in the same transaction; erasures record
@@ -251,18 +269,22 @@ counts only. Read routes:
 - `GET /v1/admin/issues`, `POST /v1/admin/issues/{id}/close`: what needs a person
   (`services/issues.py`, scanned every 5 minutes, no model calls). One issue per risky
   conversation (self-harm, prompt leak, or a billing, data or security question the user said
-  wasn't solved), and one per problem or topic that reaches `ISSUE_MIN_USERS` users in 24 hours
-  and `ISSUE_SPIKE_MULTIPLIER` times the previous week's daily average. Each alerts once through
+  wasn't solved), and one per no-answer problem (not covered, withheld, failed, no source) or
+  topic surge that reaches `ISSUE_MIN_USERS` users in 24 hours and `ISSUE_SPIKE_MULTIPLIER` times
+  the previous week's daily average. Rule handoffs don't count.
+  `GET /v1/admin/issues/support` lists topics raised to support repeatedly in 7 days;
+  `POST /v1/admin/issues/{id}/suggestion` drafts an article outline (one model call). Each alerts once through
   `ALERT_WEBHOOK_URL`; many-users issues close themselves after 3 quiet days.
-- `GET|POST /v1/admin/question-analysis`: the latest analysis of customer questions, or run one
+- `GET|POST /v1/admin/question-analysis`: the latest analysis of questions, or run one
   now (`services/question_analysis.py`, also once a day). The model names themes and suggests next
   steps; counts, ratings and cited articles are computed from the replies. One model call over at
-  most 400 redacted questions; candidates' questions are never stored, so they are not in it.
-- `GET /v1/admin/review-queue?days=14&state=open|reviewed|all&reason=&topic=&persona=&cursor=`:
+  most 400 redacted questions.
+- `GET /v1/admin/review-queue?days=14&state=open|reviewed|all&reason=&topic=&cursor=`:
   replies rated down, withheld, ungrounded, not covered, uncited, failed or blocked, newest
   first, with open counts per reason (`next_cursor` for paging).
-- `GET /v1/admin/conversations/{id}`: redacted transcript (customers only), replies, feedback.
-- `GET /v1/admin/audit-log?before_id=&limit=50`.
+- `GET /v1/admin/conversations/{id}`: redacted transcript, replies, feedback.
+- `GET /v1/admin/audit-log?before_id=&limit=50&day=`, and `GET /v1/admin/audit-log/summary`
+  (counts per day, action and person).
 - `PUT|DELETE /v1/admin/turns/{id}/review {"verdict", "note"?}`: record or clear a verdict.
 
 Live settings: `GET /v1/admin/settings` lists the limits that can change without a deploy
@@ -275,17 +297,15 @@ that keeps open consoles current.
 
 The console itself is `frontend/apps/console`, a standalone app with its own container (see
 `frontend/README.md`). `docker compose up -d --build` in `backend/` runs the whole application against the
-`DATABASE_URL` in `backend/.env`: API :8000, console :8080, widget test page :8081, Redis :6380.
+`DATABASE_URL` in `backend/.env`: API :8000, console :8080, widget test page :8081.
 
 **Deployment (streaming).**
-- `CORS_ALLOWED_ORIGINS`: the widget's origins (platform app, community page), as a JSON list.
-- Several replicas: set `REDIS_URL` so candidates' follow-up context is shared. That Redis must
-  not persist (`--save "" --appendonly no`) and needs a `maxmemory` eviction policy, as in
-  `docker-compose.yml`. Resumes on another replica wake on Postgres NOTIFY; no sticky sessions.
+- `CORS_ALLOWED_ORIGINS`: the origins of the pages that call it, as a JSON list.
+- Several replicas: resumes on another replica wake on Postgres NOTIFY; no sticky sessions.
 - Load balancer: idle timeout above 15 s (the keep-alive interval; 60 s+ recommended), no
   response buffering, HTTP/2 to browsers (HTTP/1.1 allows 6 open streams per domain).
 - Deploys: SIGTERM gives open streams 60 s (`--timeout-graceful-shutdown`), then detached
-  customer replies `TURN_DRAIN_SECONDS`; set the orchestrator's stop grace period to 100 s.
+  replies `TURN_DRAIN_SECONDS`; set the orchestrator's stop grace period to 100 s.
 - Load test: `CHAT_JWT_SECRET=... uv run python -m evals.load_test --users N` (about $0.03 a
   user); Gate C is 2x the expected peak.
 - Client IPs: set `FORWARDED_ALLOW_IPS` to the load balancer's address range, or every user
@@ -297,9 +317,9 @@ The console itself is `frontend/apps/console`, a standalone app with its own con
   pull request; `eval-gate.yml` runs `python -m evals.gate` (input guard on the red-team set,
   about $0.05) when prompts, models or evals change. Needs the `ANTHROPIC_API_KEY` secret.
 
-**Operations.** `POST /v1/admin/erasures {"user_id": "<the chat token's sub>"}` with
-`Authorization: Bearer <ADMIN_API_TOKEN>` deletes everything stored for that user and returns
-counts (data requests). Alerts for severity-1 security events and spend spikes go to
+**Operations.** `POST /v1/admin/erasures {"conversation_id": "<id>"}` with
+`Authorization: Bearer <ADMIN_API_TOKEN>` deletes everything stored for the
+session that had that conversation and returns counts (data requests). Alerts for severity-1 security events and spend spikes go to
 `ALERT_WEBHOOK_URL` (Slack-compatible) and the error log every minute.
 
 LLM cost is computed from the `model_prices` table (official prices, never in code). Load them
