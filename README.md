@@ -21,7 +21,7 @@ flowchart TD
     R -- only staff can act --> H
     R -- not covered --> O[Offers Talk to a person]
     R --> F[Did this solve your issue?]
-    H --> T[Candidate edits the note, then a HubSpot ticket]
+    H --> T[Candidate sends it: HubSpot ticket, then a note added for support]
 ```
 
 1. **Safety check.** A small model (Haiku) labels every message. Prompt injection, data
@@ -35,7 +35,8 @@ flowchart TD
    until a fact check passes; a sample of the others is checked too.
 5. **Handoff.** Asking for a person opens the form at once. A request only staff can act on
    (extend or reopen a test, re-evaluate, change account details, refunds) is answered first,
-   then the form opens. The candidate confirms the note before anything is sent.
+   then the form opens. The candidate gives an email, and if they like the test and what went
+   wrong; nothing is sent until they press Send. The note for support is written after that.
 6. **Feedback.** One "Did this solve your issue?" per chat; the answer closes the chat.
 
 There are no accounts: every chat is an anonymous session. Questions and answers are stored with
@@ -66,15 +67,16 @@ any other public https website:
    days archived, unpublished versions are deleted; the event, its links and its last published
    version are kept.
 
-`/challenges/<type>/<name>/` and `/lp/challenges/<name>` links work. `/community/challenges/`
-pages render in the browser and are **not supported yet**.
+`/challenges/<type>/<name>/`, `/lp/challenges/<name>` and `/community/challenges/` links work.
+Community pages draw themselves in the browser, so their embedded event record is read.
 
 ### Admin console
 
-Overview, issues (urgent, unanswered and repeated, raised to support repeatedly, each with its
-replies; an article outline to copy), help-centre snapshots and blocklist, pinned notices,
-challenges, handoffs (about what, and whether a ticket was created), kill switch and feature
-switches, settings, audit log by month, week and day. Light and dark theme.
+Overview (with system health and what users are asking), issues (urgent, unanswered and
+repeated, raised to support repeatedly, each with its replies; an article outline to copy),
+handoffs (who was pointed to support, and tickets raised), Platform AI cost (by day, model, use
+and step of a reply), help-centre snapshots and blocklist, pinned notices, challenges, kill
+switch and feature switches, settings, audit log by month, week and day. Light theme.
 
 ### Speed
 
@@ -266,12 +268,16 @@ counts only. Read routes:
 - `GET /v1/admin/overview?days=7`: this period, the previous one, how
   its conversations ended (silent ones split by signals, never counted as solved), the last hour,
   and the mode.
+- `GET /v1/admin/costs?days=7`: model spend over whole UTC days: the total, each day by use and
+  model, and the cost of replies. The overview reports the same figure.
+- `GET /v1/admin/health`: the last help-centre sync, event pages that failed their last check,
+  and tickets created or failed in 7 days.
 - `GET /v1/admin/issues`, `POST /v1/admin/issues/{id}/close`: what needs a person
   (`services/issues.py`, scanned every 5 minutes, no model calls). One issue per risky
   conversation (self-harm, prompt leak, or a billing, data or security question the user said
   wasn't solved), and one per no-answer problem (not covered, withheld, failed, no source) or
   topic surge that reaches `ISSUE_MIN_USERS` users in 24 hours and `ISSUE_SPIKE_MULTIPLIER` times
-  the previous week's daily average. Rule handoffs don't count.
+  the previous week's daily average. Rule handoffs and replayed test tickets don't count.
   `GET /v1/admin/issues/support` lists topics raised to support repeatedly in 7 days;
   `POST /v1/admin/issues/{id}/suggestion` drafts an article outline (one model call). Each alerts once through
   `ALERT_WEBHOOK_URL`; many-users issues close themselves after 3 quiet days.

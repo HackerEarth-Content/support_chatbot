@@ -15,8 +15,8 @@ packages/brand/   @support/brand: design tokens, icons, the JSON fetch helper
   token); replies resume after a dropped connection; the message POST is never
   retried. Markdown is sanitised with DOMPurify (tag allowlist, https links only, no images).
   Screenshots: paste, drop or attach (PNG, JPEG, WebP), downscaled in the browser to 1568 px.
-- **Ops console** (`apps/console`): overview, review queue with verdicts, help-centre snapshots
-  and blocklist, pinned notices, kill switch and erasure, **live settings** (spend cap and alerts,
+- **Ops console** (`apps/console`): overview, issues, handoffs, Platform AI cost, challenges,
+  help-centre snapshots and blocklist, pinned notices, kill switch, **live settings** (spend cap and alerts,
   grounding sample, per-user limits; every server uses a change within 10 seconds), audit log.
   It holds one event stream to `GET /v1/admin/live`: the "right now" counters and the mode
   banner update every 5 seconds, and every open page reloads when anyone records a change. Sign
