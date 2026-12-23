@@ -2,11 +2,11 @@
 // EventSource cannot POST or send a bearer token.
 //
 // A message is POSTed once and never retried after the stream opens: a retry would send it again.
-// If a customer's stream drops, the reply keeps running on the server and is resumed with GET
-// .../turns/{turn}/events from the last event id. Community replies cannot be resumed.
+// If the stream drops, the reply keeps running on the server and is resumed with GET
+// .../turns/{turn}/events from the last event id.
 
 import { EventStreamContentType, fetchEventSource } from "@microsoft/fetch-event-source";
-import { ApiError, errorFrom, requestJson } from "@support/brand/http";
+import { ApiError, errorFrom, requestJob, requestJson } from "@support/brand/http";
 import type { Source } from "./chatState";
 
 export type TokenSource = (refresh: boolean) => Promise<string>;
@@ -46,12 +46,17 @@ export class ChatApi {
   }
 
   /** JSON request; one retry with a fresh token on 401. */
-  private async call<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const send = async (refresh: boolean) =>
-      requestJson<T>(`${this.base}${path}`, {
+  private async call<T>(path: string, init: RequestInit = {}, jobs?: string): Promise<T> {
+    const send = async (refresh: boolean) => {
+      const request = {
         ...init,
         headers: { "Content-Type": "application/json", ...(await this.authorised(refresh)), ...init.headers },
-      });
+      };
+      const url = `${this.base}${path}`;
+      return jobs
+        ? requestJob<T>(url, request, (id) => `${this.base}${jobs}/${id}`)
+        : requestJson<T>(url, request);
+    };
     try {
       return await send(false);
     } catch (error) {
@@ -65,7 +70,7 @@ export class ChatApi {
   }
 
   startConversation() {
-    return this.call<{ id: string; resumable: boolean }>("/v1/conversations", { method: "POST" });
+    return this.call<{ id: string }>("/v1/conversations", { method: "POST" });
   }
 
   transcript(conversationId: string) {
@@ -86,28 +91,30 @@ export class ChatApi {
     });
   }
 
-  draftHandoff(conversationId: string) {
-    return this.call<{ summary: string | null; email_required: boolean }>(`/v1/conversations/${conversationId}/handoff/draft`, {
+  openHandoffForm(conversationId: string) {
+    return this.call<{ test_reference: string }>(`/v1/conversations/${conversationId}/handoff/form`, {
       method: "POST",
     });
   }
 
-  confirmHandoff(conversationId: string, summary: string, contactEmail: string | null) {
-    return this.call<{ ticket_id: string }>(`/v1/conversations/${conversationId}/handoff`, {
-      method: "POST",
-      body: JSON.stringify({ summary, contact_email: contactEmail }),
-    });
+  confirmHandoff(conversationId: string, request: { contact_email: string; test_reference: string; details: string }) {
+    const conversation = `/v1/conversations/${conversationId}`;
+    return this.call<{ ticket_id: string }>(
+      `${conversation}/handoff`,
+      { method: "POST", body: JSON.stringify(request) },
+      `${conversation}/jobs`,
+    );
   }
 
   /**
    * Sends a message and follows its reply to the end. Resolves when `done` arrives; rejects with
-   * ApiError (refused before streaming) or Error (stream lost and not resumable).
+   * ApiError (refused before streaming) or Error (stream lost).
    */
   async send(
     conversationId: string,
     body: { text: string; screenshot?: string },
     handlers: StreamHandlers,
-    options: { resumable: boolean; signal: AbortSignal },
+    signal: AbortSignal,
   ): Promise<void> {
     let turnId: string | null = null;
     let lastEventId = 0;
@@ -140,7 +147,7 @@ export class ChatApi {
         },
         tracked,
         onEvent,
-        options.signal,
+        signal,
       );
     try {
       try {
@@ -150,12 +157,11 @@ export class ChatApi {
         await post(true); // refused before anything ran, so sending again is safe
       }
     } catch (error) {
-      if (error instanceof ApiError || options.signal.aborted) throw error;
-      if (!options.resumable || turnId === null) throw new Error("connection_lost");
+      if (error instanceof ApiError || signal.aborted) throw error;
     }
     if (finished) return;
-    if (!options.resumable || turnId === null) throw new Error("connection_lost");
-    await this.resume(conversationId, turnId, () => lastEventId, tracked, onEvent, options.signal);
+    if (turnId === null) throw new Error("connection_lost");
+    await this.resume(conversationId, turnId, () => lastEventId, tracked, onEvent, signal);
   }
 
   private async resume(

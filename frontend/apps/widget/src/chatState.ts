@@ -29,12 +29,11 @@ export type ChatMessage = UserMessage | AssistantMessage;
 
 export type ChatState = {
   conversationId: string | null;
-  isCustomer: boolean;
   messages: ChatMessage[];
 };
 
 export type ChatAction =
-  | { type: "conversation_started"; conversationId: string; isCustomer: boolean }
+  | { type: "conversation_started"; conversationId: string }
   | { type: "sent"; user: UserMessage; replyId: string }
   | { type: "turn"; replyId: string; turnId: string; eventId: number }
   | { type: "status"; replyId: string; eventId: number }
@@ -46,9 +45,8 @@ export type ChatAction =
   | { type: "transcript"; conversationId: string; messages: ChatMessage[] }
   | { type: "reset" };
 
-export const initialChat = (isCustomer = false): ChatState => ({
+export const initialChat = (): ChatState => ({
   conversationId: null,
-  isCustomer,
   messages: [],
 });
 
@@ -72,7 +70,7 @@ function updateReply(
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "conversation_started":
-      return { ...state, conversationId: action.conversationId, isCustomer: action.isCustomer };
+      return { ...state, conversationId: action.conversationId };
     case "sent":
       return {
         ...state,
@@ -120,7 +118,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "transcript":
       return { ...state, conversationId: action.conversationId, messages: action.messages };
     case "reset":
-      return initialChat(state.isCustomer);
+      return initialChat();
   }
 }
 

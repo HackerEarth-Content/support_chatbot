@@ -7,13 +7,17 @@ export function errorCopy(error: unknown): string {
   if (isNetworkError(error) || (error instanceof Error && error.message === "connection_lost")) {
     return "The connection dropped before the reply finished. Check your connection and send it again.";
   }
-  if (error instanceof Error && error.message === "token_timeout") {
-    return "Couldn't confirm your sign-in. Reload the page and try again.";
+  if (error instanceof Error && error.message === "bot_check") {
+    return "Couldn't check that you're a person. Reload the page and try again.";
   }
   if (!(error instanceof ApiError)) return "Something went wrong. Send your message again.";
   switch (error.status) {
     case 401:
       return "Your session has expired. Reload the page to keep chatting.";
+    case 403:
+      return "Couldn't check that you're a person. Reload the page and try again.";
+    case 404:
+      return "This chat has expired. Start a new one to keep going.";
     case 409:
       return error.message.includes("ended")
         ? "This conversation has ended. Start a new one to keep going."

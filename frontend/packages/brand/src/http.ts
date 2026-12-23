@@ -32,4 +32,22 @@ export async function requestJson<T>(url: string, init: RequestInit): Promise<T>
   return (await response.json()) as T;
 }
 
+const MAX_POLL_MS = 15 * 60_000;
+
+/** requestJson for a slow route: it answers 202 {job_id} and the result is polled at `jobUrl`,
+ * backing off to every 4 s so polling stays inside the read rate limit. */
+export async function requestJob<T>(url: string, init: RequestInit, jobUrl: (jobId: string) => string): Promise<T> {
+  let response = await fetch(url, init);
+  const started = Date.now();
+  for (let wait = 1000; response.status === 202; wait = Math.min(4000, wait + 1000)) {
+    const { job_id } = (await response.json()) as { job_id: string };
+    if (Date.now() - started > MAX_POLL_MS) throw new ApiError(504, "This is taking too long. Try again later.");
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    response = await fetch(jobUrl(job_id), { headers: init.headers, signal: init.signal });
+  }
+  if (!response.ok) throw await errorFrom(response);
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
 export const isNetworkError = (error: unknown): boolean => error instanceof TypeError;

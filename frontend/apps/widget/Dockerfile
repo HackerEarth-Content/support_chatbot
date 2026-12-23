@@ -21,7 +21,7 @@ RUN if [ "$WITH_DEMO" = "true" ]; then \
 
 FROM nginx:1.27-alpine
 ENV API_UPSTREAM=http://api:8000
-# Pages allowed to frame the widget (the platform and community origins in production).
+# Pages allowed to frame the widget (the sites that embed it, in production).
 ENV FRAME_ANCESTORS="'self'"
 COPY apps/widget/nginx.conf.template /etc/nginx/templates/default.conf.template
 # Drop nginx's own welcome page: without the demo, / is a 404.

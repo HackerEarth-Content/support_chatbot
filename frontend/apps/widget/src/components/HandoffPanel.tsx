@@ -2,48 +2,43 @@ import { useEffect, useRef, useState } from "react";
 import { CheckIcon, CloseIcon } from "@support/brand/icons";
 import { ApiError } from "@support/brand/http";
 
+export type HandoffRequest = { contact_email: string; test_reference: string; details: string };
+
 type Props = {
-  draft: () => Promise<{ summary: string | null; emailRequired: boolean }>;
-  confirm: (summary: string, contactEmail: string | null) => Promise<string>;
+  open: () => Promise<string>;
+  confirm: (request: HandoffRequest) => Promise<void>;
   onClose: () => void;
 };
 
-type Step =
-  | { kind: "drafting" }
-  | { kind: "editing"; error: string | null }
-  | { kind: "sending" }
-  | { kind: "sent"; ticketId: string };
+type Step = { kind: "editing"; error: string | null } | { kind: "sending" } | { kind: "sent" };
 
-const MAX = 2000;
+/** The sliding bar always plays in full, however quickly the request is accepted. */
+const SEND_ANIMATION_MS = 1500;
 
-/** "Talk to a person": the customer checks an AI-written note, then it becomes a ticket. */
-export function HandoffPanel({ draft, confirm, onClose }: Props) {
-  const [step, setStep] = useState<Step>({ kind: "drafting" });
-  const [summary, setSummary] = useState("");
-  const [emailRequired, setEmailRequired] = useState(false);
+/** "Talk to a person": the user leaves an email, then it becomes a ticket. */
+export function HandoffPanel({ open, confirm, onClose }: Props) {
+  const [step, setStep] = useState<Step>({ kind: "editing", error: null });
   const [email, setEmail] = useState("");
+  const [testReference, setTestReference] = useState("");
+  const [details, setDetails] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     heading.current?.focus();
-    let live = true;
-    draft()
-      .then(
-        (drafted) =>
-          live &&
-          (setSummary(drafted.summary ?? ""), setEmailRequired(drafted.emailRequired), setStep({ kind: "editing", error: null })),
-      )
-      // No draft: write it yourself. Ask for an email too, as we can't tell if the token has one.
-      .catch(() => live && (setEmailRequired(true), setStep({ kind: "editing", error: null })));
-    return () => {
-      live = false;
-    };
-  }, [draft]);
+    // Only fills in what the user hasn't typed; the form works without it.
+    open()
+      .then((known) => setTestReference((typed) => typed || known))
+      .catch(() => {});
+  }, [open]);
 
   const send = async () => {
     setStep({ kind: "sending" });
     try {
-      setStep({ kind: "sent", ticketId: await confirm(summary.trim(), emailRequired ? email.trim() : null) });
+      await Promise.all([
+        confirm({ contact_email: email.trim(), test_reference: testReference.trim(), details: details.trim() }),
+        new Promise((done) => setTimeout(done, SEND_ANIMATION_MS)),
+      ]);
+      setStep({ kind: "sent" });
     } catch (error) {
       const wait = error instanceof ApiError && error.retryAfterSeconds ? ` in ${error.retryAfterSeconds} seconds` : "";
       setStep({ kind: "editing", error: `Couldn't reach the support team. Try again${wait}.` });
@@ -67,10 +62,8 @@ export function HandoffPanel({ draft, confirm, onClose }: Props) {
           <span className="handoff-done-mark" aria-hidden="true">
             <CheckIcon />
           </span>
-          <p className="handoff-done-title">Sent to the support team</p>
-          <p>
-            Ticket <span className="mono">{step.ticketId}</span>. The team will follow up with you by email.
-          </p>
+          <p className="handoff-done-title">Your request has been sent</p>
+          <p>The support team will follow up with you by email.</p>
           <button type="button" className="btn-link" onClick={onClose}>
             Back to the conversation
           </button>
@@ -83,38 +76,51 @@ export function HandoffPanel({ draft, confirm, onClose }: Props) {
             void send();
           }}
         >
-          <p className="handoff-intro">
-            We'll create a support ticket with this note and your conversation. Check it and edit anything before
-            you send.
+          <label htmlFor="handoff-email" className="label">
+            Your email, so the team can reply{" "}
+            <span className="required" aria-hidden="true">*</span>
+          </label>
+          <input
+            id="handoff-email"
+            type="email"
+            required
+            autoComplete="email"
+            value={email}
+            disabled={step.kind !== "editing"}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+          <label htmlFor="handoff-test" className="label">
+            Test or event name, or test link
+          </label>
+          <input
+            id="handoff-test"
+            maxLength={300}
+            aria-describedby="handoff-test-hint"
+            value={testReference}
+            disabled={step.kind !== "editing"}
+            onChange={(event) => setTestReference(event.target.value)}
+          />
+          <p id="handoff-test-hint" className="handoff-intro">
+            Optional. It helps us find the problem faster.
           </p>
-          <label htmlFor="handoff-summary" className="label">
-            Note for the support team
+          <label htmlFor="handoff-details" className="label">
+            What went wrong (optional)
           </label>
           <textarea
-            id="handoff-summary"
-            rows={8}
-            maxLength={MAX}
-            value={summary}
+            id="handoff-details"
+            rows={3}
+            maxLength={1000}
+            placeholder="For example, the exact error message"
+            value={details}
             disabled={step.kind !== "editing"}
-            placeholder={step.kind === "drafting" ? "Writing a note from your conversation" : "Describe what you need help with"}
-            onChange={(event) => setSummary(event.target.value)}
-            aria-busy={step.kind === "drafting"}
+            onChange={(event) => setDetails(event.target.value)}
           />
-          {emailRequired && (
-            <>
-              <label htmlFor="handoff-email" className="label">
-                Your email, so the team can reply
-              </label>
-              <input
-                id="handoff-email"
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                disabled={step.kind !== "editing"}
-                onChange={(event) => setEmail(event.target.value)}
-              />
-            </>
+          <p className="handoff-intro">Your chat is sent to the support team with this request.</p>
+          {step.kind === "sending" && (
+            <div className="handoff-sending" role="status">
+              <span className="handoff-sending-bar" aria-hidden="true" />
+              <span className="label">Sending your request</span>
+            </div>
           )}
           {step.kind === "editing" && step.error && (
             <p className="handoff-error" role="alert">
@@ -125,9 +131,9 @@ export function HandoffPanel({ draft, confirm, onClose }: Props) {
             <button
               type="submit"
               className="btn-primary"
-              disabled={step.kind !== "editing" || summary.trim().length === 0 || (emailRequired && !email.includes("@"))}
+              disabled={step.kind !== "editing" || !email.includes("@")}
             >
-              {step.kind === "sending" ? "Sending" : "Send to support"}
+              Send to support
             </button>
             <button type="button" className="btn-link" onClick={onClose} disabled={step.kind === "sending"}>
               Cancel

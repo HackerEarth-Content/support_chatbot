@@ -1,26 +1,27 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import mark from "@support/brand/assets/he-mark.png";
 import { ApiError } from "@support/brand/http";
-import { ArrowDownIcon, CloseIcon, PersonIcon, PlusIcon } from "@support/brand/icons";
+import { ArrowDownIcon, CloseIcon, PlusIcon } from "@support/brand/icons";
 import { ChatApi } from "./api";
 import type { createBridge } from "./bridge";
 import { RULE_HANDOFF_FLAGS, answerToRate, chatReducer, initialChat, isBusy, type AssistantMessage, type ChatMessage } from "./chatState";
 import { Banners } from "./components/Banners";
 import { Composer } from "./components/Composer";
-import { HandoffPanel } from "./components/HandoffPanel";
+import { HandoffPanel, type HandoffRequest } from "./components/HandoffPanel";
 import { Feedback, Reply, UserBubble } from "./components/Messages";
 import { errorCopy } from "./errors";
 import type { PreparedScreenshot } from "./screenshot";
+import { sessionTokens } from "./session";
 
 type Bridge = ReturnType<typeof createBridge>;
 type Props = { bridge: Bridge; apiBase: string; supportUrl: string | null; openAtStart: boolean };
 
-const STORED_CONVERSATION = "hes:conversation"; // customers only: their transcript can be reloaded
+const STORED_CONVERSATION = "hes:conversation"; // reopened after a reload
 const SUGGESTIONS = ["My test link isn't working", "What are the system requirements for a test?", "When does the hackathon end?"];
 const STICK_TO_BOTTOM_PX = 80;
 
 export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
-  const api = useMemo(() => new ChatApi(apiBase, bridge.token), [apiBase, bridge]);
+  const api = useMemo(() => new ChatApi(apiBase, sessionTokens(apiBase)), [apiBase]);
   const [state, dispatch] = useReducer(chatReducer, undefined, () => initialChat());
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [ticketId, setTicketId] = useState<string | null>(null);
@@ -34,7 +35,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
   const aborter = useRef<AbortController | null>(null);
   const busy = isBusy(state);
 
-  // Customers come back to their conversation after a reload.
+  // A reload in the same tab brings the conversation back.
   useEffect(() => {
     const stored = sessionStorage.getItem(STORED_CONVERSATION);
     if (!stored) return;
@@ -49,7 +50,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
                 sources: [], flags: [], error: null, rating: null, lastEventId: 0,
               },
         );
-        dispatch({ type: "conversation_started", conversationId: stored, isCustomer: true });
+        dispatch({ type: "conversation_started", conversationId: stored });
         dispatch({ type: "transcript", conversationId: stored, messages });
       })
       .catch(() => sessionStorage.removeItem(STORED_CONVERSATION));
@@ -80,12 +81,12 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
   };
 
   const ensureConversation = useCallback(async () => {
-    if (state.conversationId) return { id: state.conversationId, isCustomer: state.isCustomer };
-    const created = await api.startConversation();
-    dispatch({ type: "conversation_started", conversationId: created.id, isCustomer: created.resumable });
-    if (created.resumable) sessionStorage.setItem(STORED_CONVERSATION, created.id);
-    return { id: created.id, isCustomer: created.resumable };
-  }, [api, state.conversationId, state.isCustomer]);
+    if (state.conversationId) return state.conversationId;
+    const { id } = await api.startConversation();
+    dispatch({ type: "conversation_started", conversationId: id });
+    sessionStorage.setItem(STORED_CONVERSATION, id);
+    return id;
+  }, [api, state.conversationId]);
 
   const send = useCallback(
     async (text: string, shot: PreparedScreenshot | null) => {
@@ -102,9 +103,9 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
       aborter.current = controller;
       let reply = "";
       try {
-        const conversation = await ensureConversation();
+        const conversationId = await ensureConversation();
         await api.send(
-          conversation.id,
+          conversationId,
           { text, ...(shot ? { screenshot: shot.base64 } : {}) },
           {
             onTurn: (turnId, eventId) => dispatch({ type: "turn", replyId, turnId, eventId }),
@@ -120,11 +121,13 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
               if (flags.some((flag) => RULE_HANDOFF_FLAGS.has(flag))) setHandoffOpen(true);
             },
           },
-          { resumable: conversation.isCustomer, signal: controller.signal },
+          controller.signal,
         );
         setAnnouncement(plainText(reply).slice(0, 600));
       } catch (error) {
         if (controller.signal.aborted) return;
+        // 404: this tab got a new session, and the old conversation is not its own.
+        if (error instanceof ApiError && error.status === 404) setEnded(true);
         if (error instanceof ApiError && error.status === 409 && error.message.includes("ended")) setEnded(true);
         if (error instanceof ApiError && error.status === 429 && error.message.includes("turn limit")) setEnded(true);
         dispatch({ type: "failed", replyId, error: errorCopy(error) });
@@ -167,16 +170,13 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
     setFocusSignal((n) => n + 1);
   };
 
-  const draft = useCallback(async () => {
-    if (!state.conversationId) return { summary: null, emailRequired: false };
-    const drafted = await api.draftHandoff(state.conversationId);
-    return { summary: drafted.summary, emailRequired: drafted.email_required };
+  const openForm = useCallback(async () => {
+    if (!state.conversationId) return "";
+    return (await api.openHandoffForm(state.conversationId)).test_reference;
   }, [api, state.conversationId]);
   const confirm = useCallback(
-    async (summary: string, contactEmail: string | null) => {
-      const id = (await api.confirmHandoff(state.conversationId!, summary, contactEmail)).ticket_id;
-      setTicketId(id);
-      return id;
+    async (request: HandoffRequest) => {
+      setTicketId((await api.confirmHandoff(state.conversationId!, request)).ticket_id);
     },
     [api, state.conversationId],
   );
@@ -184,6 +184,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
   const rateable = answerToRate(state);
   const canHandOff = state.conversationId !== null && state.messages.length > 0 && !ticketId;
   const empty = state.messages.length === 0;
+  const latest = state.messages.at(-1);
 
   return (
     <div className="widget">
@@ -193,11 +194,6 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
           <h1>HE Support AI</h1>
         </div>
         <div className="widget-actions">
-          {canHandOff && (
-            <button type="button" className="icon-btn" aria-label="Talk to a person" title="Talk to a person" onClick={() => setHandoffOpen(true)}>
-              <PersonIcon />
-            </button>
-          )}
           {!empty && (
             <button type="button" className="icon-btn" aria-label="New conversation" title="New conversation" onClick={startOver}>
               <PlusIcon />
@@ -217,9 +213,8 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
         {empty ? (
           <div className="welcome">
             <h2>
-              Ask about <em className="pop">your test, an event or your account.</em>
+              Ask about <em className="pop">a test or a HackerEarth event.</em>
             </h2>
-            <p>Answers come from the HackerEarth help centre, with links to the articles used.</p>
             <ul className="suggestions" aria-label="Common questions">
               {SUGGESTIONS.map((question) => (
                 <li key={question}>
@@ -239,9 +234,12 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
                 ) : (
                   <Reply message={message} onRetry={retry} />
                 )}
-                {message.kind === "assistant" && canHandOff && message.flags.includes("handoff:no_answer") && (
+                {message.kind === "assistant" &&
+                  canHandOff &&
+                  message.rating !== "down" && // the rating note below has its own link
+                  ((message === latest && message.phase === "done") || message.flags.includes("handoff:no_answer")) && (
                   <button type="button" className="btn-link inline" onClick={() => setHandoffOpen(true)}>
-                    Talk to a person
+                    {message.flags.includes("handoff:no_answer") ? "Raise a support ticket" : "Talk to a person"}
                   </button>
                 )}
                 {message.kind === "assistant" && message.id === rateable && (
@@ -258,7 +256,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
         )}
         {ticketId && !handoffOpen && (
           <p className="ticket-note" role="status">
-            Ticket <span className="mono">{ticketId}</span> is with the support team. They'll follow up by email.
+            Your request is with the support team. They'll follow up by email.
           </p>
         )}
       </div>
@@ -285,7 +283,7 @@ export function App({ bridge, apiBase, supportUrl, openAtStart }: Props) {
       </div>
 
       {handoffOpen && state.conversationId && (
-        <HandoffPanel draft={draft} confirm={confirm} onClose={() => (setHandoffOpen(false), setFocusSignal((n) => n + 1))} />
+        <HandoffPanel open={openForm} confirm={confirm} onClose={() => (setHandoffOpen(false), setFocusSignal((n) => n + 1))} />
       )}
 
       <div className="visually-hidden" aria-live="polite">

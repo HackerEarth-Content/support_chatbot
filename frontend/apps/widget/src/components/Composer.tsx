@@ -127,7 +127,7 @@ export function Composer({ busy, disabled, onSend, focusSignal }: Props) {
         ref={field}
         rows={1}
         value={text}
-        placeholder={disabled ? "Start a new conversation to keep chatting" : "Ask about your test, an event or your account"}
+        placeholder={disabled ? "Start a new conversation to keep chatting" : "Ask about a test or an event"}
         disabled={disabled}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={onKeyDown}

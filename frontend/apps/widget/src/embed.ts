@@ -1,12 +1,11 @@
-// embed.js: the host page's loader. It adds the "Help" launcher and the widget iframe, and
-// hands the widget session tokens on request; the token never sits in a URL or in storage.
+// embed.js: the host page's loader. It adds the "Help" launcher and the widget iframe. The
+// widget gets its own anonymous session; the host page passes no identity.
 //
 //   <script type="module" src="https://support.example/embed.js"></script>
 //   <script>
 //     HackerEarthSupport.mount({
 //       widgetUrl: "https://support.example/widget.html",
 //       apiBase: "https://api.support.example",
-//       getToken: async () => (await fetch("/session/support-token")).text(),
 //       supportUrl: "https://www.hackerearth.com/support/",   // optional
 //     });
 //   </script>
@@ -14,7 +13,6 @@
 type MountOptions = {
   widgetUrl: string;
   apiBase: string;
-  getToken: (refresh: boolean) => Promise<string>;
   supportUrl?: string;
   label?: string;
 };
@@ -75,9 +73,9 @@ function mount(options: MountOptions): { open: () => void; close: () => void } {
   };
   launcher.addEventListener("click", open);
 
-  window.addEventListener("message", async (event) => {
+  window.addEventListener("message", (event) => {
     if (event.origin !== widget.origin || event.source !== frame.contentWindow) return;
-    const data = event.data as { type?: string; id?: string; refresh?: boolean };
+    const data = event.data as { type?: string };
     const reply = (message: Record<string, unknown>) => frame.contentWindow?.postMessage(message, widget.origin);
     if (data.type === "hes:ready") {
       reply({
@@ -86,12 +84,6 @@ function mount(options: MountOptions): { open: () => void; close: () => void } {
         supportUrl: options.supportUrl ?? null,
         open: frame.getAttribute("data-open") === "true", // opened before the frame had loaded
       });
-    } else if (data.type === "hes:token-request" && data.id) {
-      try {
-        reply({ type: "hes:token", id: data.id, token: await options.getToken(Boolean(data.refresh)) });
-      } catch {
-        // no token: the widget times out and shows its sign-in error
-      }
     } else if (data.type === "hes:close") {
       close();
     }

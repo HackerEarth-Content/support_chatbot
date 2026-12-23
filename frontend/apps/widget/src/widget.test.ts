@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@support/brand/http";
 import { answerToRate, chatReducer, initialChat, isBusy, type ChatState } from "./chatState";
 import { errorCopy } from "./errors";
 import { renderMarkdown } from "./markdown";
 import { scaledSize } from "./screenshot";
+import { sessionTokens } from "./session";
 
 describe("renderMarkdown", () => {
   it("keeps safe links, opens them in a new tab and drops scripts and images", () => {
@@ -108,5 +109,26 @@ describe("answerToRate", () => {
     state = chatReducer(state, { type: "rated", replyId: "r1", rating: "up" });
     state = reply(chatReducer(state, { type: "reset" }), "r2", "Answer");
     expect(answerToRate(state)).toBe("r2");
+  });
+});
+
+describe("sessionTokens", () => {
+  it("gets one session per tab and a new one only when refused", async () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => kept.set(key, value),
+      removeItem: (key: string) => kept.delete(key),
+    });
+    let issued = 0;
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) =>
+      Response.json(init?.method === "POST" ? { token: `t${++issued}` } : { turnstile_site_key: null }),
+    );
+    const token = sessionTokens("https://api.test");
+
+    expect(await Promise.all([token(false), token(false)])).toEqual(["t1", "t1"]);
+    expect(await token(false)).toBe("t1");
+    expect(await token(true)).toBe("t2");
+    vi.unstubAllGlobals();
   });
 });

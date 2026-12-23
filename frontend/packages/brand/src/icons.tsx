@@ -89,3 +89,8 @@ export const ImageIcon = (p: P) => (
     <path d="m21 16-5-5-9 8" />
   </Icon>
 );
+export const SignOutIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="M14 5h5v14h-5M9 8l-4 4 4 4M5 12h10" />
+  </Icon>
+);
