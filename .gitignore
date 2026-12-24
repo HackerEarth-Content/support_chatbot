@@ -23,3 +23,6 @@ BACKLOG.md
 
 # Third-party papers are not ours to redistribute
 research_paper/
+
+# Product guide and technical draft: shared by hand, not part of the repository
+docs/
