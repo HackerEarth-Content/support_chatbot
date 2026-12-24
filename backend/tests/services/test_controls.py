@@ -83,3 +83,15 @@ async def test_long_periods_are_served_from_the_stored_summary(session_factory):
         again = await insights.cached_overview(session, 30)
     assert first["since"] == again["since"]  # stored, not recomputed
     assert "running_turns" in again["now"]
+
+
+async def test_long_period_insights_are_stored_and_the_overview_leaves_them_out(session_factory):
+    async with session_factory() as session:
+        first = await insights.cached_insights(session, 90, only=["most_asked_topics"])
+        stored = await insights.cached_insights(session, 90)
+        overview = await insights.cached_overview(session, 90)
+
+    assert set(first) == {"days", "since", "most_asked_topics"}
+    assert set(insights.QUERIES) < set(stored)
+    assert stored["since"] == first["since"]  # not recomputed
+    assert "insights" not in overview

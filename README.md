@@ -87,7 +87,7 @@ add, refresh and feed, question analysis, article outline) answers `202 {"job_id
 ready at once; poll `GET /v1/conversations/{id}/jobs/{job_id}` or `GET /v1/admin/jobs/{job_id}`.
 A job that answers 202 is recorded in `jobs`, so any replica can answer the poll; the work runs in
 the process that started it, and a crash loses it (send again). The 30 and 90 day
-overviews are stored (`overview_summaries`) and recomputed every 5 minutes. Slower responses are
+overviews and insights are stored (`overview_summaries`) and recomputed every 5 minutes. Slower responses are
 logged as `slow_request`. `uv run pytest tests/test_latency.py -s` (from `backend/`) seeds 90 days
 at 300 conversations a day and prints each route's p95, with models, HubSpot and page fetches
 replaced by slow stand-ins. A 5 MB photo-like screenshot can take about 300 ms; an ordinary
@@ -250,7 +250,8 @@ articles cited, cost and timings, with no message text, for every audience.
 most asked topics, outcomes and resolved rate per topic (resolved: a support ticket or the
 user's own "yes", shown with the response rate), most cited articles with their ratings, weakest topics,
 documentation gaps, cost and latency per topic, a daily health line (volume, speed, cost,
-failure rates). Point a dashboard tool at the same SQL.
+failure rates). The 30 and 90 day reports are the stored ones, up to 5 minutes old. Point a dashboard
+tool at the same SQL.
 
 **Long conversations.** The agent sees the last 20 messages. Older messages are
 folded into a short summary by Haiku after the reply, and the next turn gets it.

@@ -119,9 +119,10 @@ async def list_challenges(
                 )
             ).all()
         )
+        timelines = await pipeline.current_timelines(session, ids)
         rows = []
         for challenge in challenges:
-            timeline = await pipeline.current_timeline(session, challenge.id)
+            timeline = timelines[challenge.id]
             rows.append(
                 {
                     "id": challenge.id,

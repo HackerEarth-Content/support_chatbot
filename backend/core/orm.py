@@ -894,7 +894,7 @@ class Handoff(Base):
 
 
 class OverviewSummary(Base):
-    """The overview for one long period, computed by the scheduler so no request waits for it
+    """The overview and insights for one long period, computed by the scheduler so no request waits
     (services/insights.py). Counts only, one row per period."""
 
     __tablename__ = "overview_summaries"

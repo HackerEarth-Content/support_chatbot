@@ -20,7 +20,7 @@ import httpx
 import structlog
 from anthropic import AsyncAnthropic
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -541,15 +541,31 @@ def last_date(phases: list) -> datetime | None:
     return max(moments, default=None)
 
 
-async def current_timeline(session: AsyncSession, challenge_id: int) -> list:
-    """The published timeline, else the newest one (a draft has nothing published yet)."""
-    version_id = await session.scalar(
-        select(ChallengeVersion.id)
-        .where(ChallengeVersion.challenge_id == challenge_id)
-        .order_by(ChallengeVersion.is_published.desc(), ChallengeVersion.fetched_at.desc())
-        .limit(1)
+async def current_timelines(session: AsyncSession, challenge_ids: list[int]) -> dict[int, list]:
+    """Each challenge's published timeline, else its newest one (a draft has nothing published
+    yet). Two queries, however many challenges."""
+    versions = dict(
+        (
+            await session.execute(
+                select(ChallengeVersion.id, ChallengeVersion.challenge_id)
+                .where(ChallengeVersion.challenge_id.in_(challenge_ids))
+                .ext(distinct_on(ChallengeVersion.challenge_id))
+                .order_by(
+                    ChallengeVersion.challenge_id,
+                    ChallengeVersion.is_published.desc(),
+                    ChallengeVersion.fetched_at.desc(),
+                )
+            )
+        ).all()
     )
-    return await phases_of(session, version_id) if version_id else []
+    timelines: dict[int, list] = {challenge_id: [] for challenge_id in challenge_ids}
+    for phase in await session.scalars(
+        select(ChallengePhase)
+        .where(ChallengePhase.version_id.in_(versions))
+        .order_by(ChallengePhase.position)
+    ):
+        timelines[versions[phase.version_id]].append(phase)
+    return timelines
 
 
 async def run_scheduled(
@@ -571,7 +587,7 @@ async def run_scheduled(
                 )
             )
         )
-        timelines = {c.id: await current_timeline(session, c.id) for c in candidates}
+        timelines = await current_timelines(session, [c.id for c in candidates])
 
     for challenge in candidates:
         ended = last_date(timelines[challenge.id])

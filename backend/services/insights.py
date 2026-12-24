@@ -10,15 +10,17 @@ Each query takes :since and returns rows ready to serialise; GET /v1/admin/insig
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from core.orm import OverviewSummary
 
@@ -315,7 +317,7 @@ _NOW_SQL = """
 # The one definition of model spend: the overview and the Platform AI cost page both read it from
 # here. Every call has exactly one use, so the uses add up to the total.
 _SPEND_SQL = """
-    SELECT created_at::date::text AS day,
+    SELECT day::text AS day,
            CASE WHEN prompt_version = 'event-page' THEN 'event_pages'
                 WHEN purpose = 'enrichment' THEN 'help_articles'
                 WHEN prompt_version LIKE 'question-analysis%' THEN 'analysis'
@@ -327,17 +329,26 @@ _SPEND_SQL = """
                 WHEN prompt_version NOT LIKE 'chat-%' THEN 'history_summary'
                 WHEN stop_reason = 'tool_use' THEN 'finding'
                 ELSE 'writing' END AS step,
-           model, count(*) AS calls, sum(cost_usd)::float AS cost_usd
-    FROM llm_calls
-    WHERE created_at >= :start AND created_at < :end
+           model, sum(calls)::bigint AS calls, sum(cost_usd)::float AS cost_usd
+    FROM (
+        SELECT created_at::date AS day, purpose, prompt_version, stop_reason, model,
+               count(*) AS calls, sum(cost_usd) AS cost_usd
+        FROM llm_calls
+        WHERE created_at >= :start AND created_at < :end
+        GROUP BY 1, 2, 3, 4, 5
+    ) AS grouped
     GROUP BY 1, 2, 3, 4
     ORDER BY 1, 2, 3, 4
 """
 # A reply counts once, however many models it used.
 _REPLY_SPEND_SQL = """
-    SELECT count(DISTINCT turn_id) AS replies, coalesce(sum(cost_usd), 0)::float AS reply_usd
-    FROM llm_calls
-    WHERE turn_id IS NOT NULL AND created_at >= :start AND created_at < :end
+    SELECT count(*) AS replies, coalesce(sum(cost_usd), 0)::float AS reply_usd
+    FROM (
+        SELECT sum(cost_usd) AS cost_usd
+        FROM llm_calls
+        WHERE turn_id IS NOT NULL AND created_at >= :start AND created_at < :end
+        GROUP BY turn_id
+    ) AS reply
 """
 
 
@@ -347,11 +358,26 @@ async def model_spend(session: AsyncSession, days: int) -> dict[str, Any]:
     end = datetime.now(UTC)
     start = end.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
     window = {"start": start, "end": end}
-    rows = [dict(row) for row in (await session.execute(text(_SPEND_SQL), window)).mappings()]
-    replies = await session.execute(text(_REPLY_SPEND_SQL), window)
+    spend, replies = await _both(session, window)
+    rows = [dict(row) for row in spend.mappings()]
     return {"total_usd": sum(row["cost_usd"] for row in rows), "rows": rows} | dict(
         replies.mappings().one()
     )
+
+
+async def _both(session: AsyncSession, window: dict[str, datetime]) -> tuple[Any, Any]:
+    """The two spend queries side by side: each scans the whole period. That needs a second
+    connection, so a session held on one connection runs them in turn."""
+    if not isinstance(session.bind, AsyncEngine):
+        return (
+            await session.execute(text(_SPEND_SQL), window),
+            await session.execute(text(_REPLY_SPEND_SQL), window),
+        )
+    async with AsyncSession(session.bind) as second:
+        return await asyncio.gather(
+            session.execute(text(_SPEND_SQL), window),
+            second.execute(text(_REPLY_SPEND_SQL), window),
+        )
 
 
 async def live_counts(session: AsyncSession) -> dict[str, Any]:
@@ -385,17 +411,40 @@ async def cached_overview(session: AsyncSession, days: int) -> dict[str, Any]:
     """The long periods come from the stored summary; the rest are shared by every open console
     for a few seconds. The live counters are always current."""
     if days in STORED_DAYS:
-        row = await session.get(OverviewSummary, days)
-        if row is None or datetime.now(UTC) - row.computed_at.replace(tzinfo=UTC) > _TOO_OLD:
-            body = await refresh_summary(session, days)  # first run, or no scheduler
-            await session.commit()
-        else:
-            body = row.body
+        body = await _stored(session, days)
+        del body["insights"]  # served by cached_insights
         return body | await _live(session, days)
     hit = _overviews.get(days)
     if hit is None or time.monotonic() - hit[0] > _OVERVIEW_SECONDS:
         hit = _overviews[days] = (time.monotonic(), await build_overview(session, days))
     return hit[1] | await _live(session, days)
+
+
+async def cached_insights(
+    session: AsyncSession, days: int, only: Collection[str] | None = None
+) -> dict[str, Any]:
+    """The long periods come from the stored summary, like the overview."""
+    if days not in STORED_DAYS:
+        return await build_insights(session, days, only)
+    report = (await _stored(session, days))["insights"]
+    return {
+        name: rows
+        for name, rows in report.items()
+        if not only or name in only or name not in QUERIES
+    }
+
+
+async def _stored(session: AsyncSession, days: int) -> dict[str, Any]:
+    row = await session.get(OverviewSummary, days)
+    if (
+        row is None
+        or "insights" not in row.body  # stored by an earlier version
+        or datetime.now(UTC) - row.computed_at.replace(tzinfo=UTC) > _TOO_OLD
+    ):
+        body = await refresh_summary(session, days)  # first run, or no scheduler
+        await session.commit()
+        return body
+    return dict(row.body)
 
 
 async def _live(session: AsyncSession, days: int) -> dict[str, Any]:
@@ -405,14 +454,15 @@ async def _live(session: AsyncSession, days: int) -> dict[str, Any]:
 
 async def refresh_summary(session: AsyncSession, days: int) -> dict[str, Any]:
     """Computes and stores one long period; the caller commits."""
-    body = await build_overview(session, days)
+    report = jsonable_encoder(await build_insights(session, days))  # dates, for JSONB
+    body = await build_overview(session, days) | {"insights": report}
     values = {"body": body, "computed_at": func.now()}
     await session.execute(
         insert(OverviewSummary)
         .values(days=days, **values)
         .on_conflict_do_update(index_elements=[OverviewSummary.days], set_=values)
     )
-    return body
+    return dict(body)  # callers drop keys from it
 
 
 async def build_overview(session: AsyncSession, days: int) -> dict[str, Any]:

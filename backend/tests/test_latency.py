@@ -219,10 +219,11 @@ async def test_every_route_starts_its_response_within_budget(seeded, monkeypatch
             for days in insights.STORED_DAYS:  # the scheduler's job
                 await insights.refresh_summary(session, days)
         for days in insights.STORED_DAYS:
-            await measure(
+            stored = await measure(
                 f"overview {days}d (stored)", "GET", f"/v1/admin/overview?days={days}",
                 headers=admin,
             )  # fmt: skip
+            assert stored.json()["spend"]["replies"] > 0  # read on the second connection
         only = "&".join(
             f"only={name}"
             for name in (

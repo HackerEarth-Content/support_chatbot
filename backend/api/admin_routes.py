@@ -65,7 +65,13 @@ from services import (
     service_mode,
 )
 from services.erasure import erase_user
-from services.insights import QUERIES, build_insights, cached_overview, live_counts, model_spend
+from services.insights import (
+    QUERIES,
+    cached_insights,
+    cached_overview,
+    live_counts,
+    model_spend,
+)
 from services.turn_stream import format_event
 
 logger = structlog.get_logger(__name__)
@@ -181,9 +187,10 @@ async def insights(
     only: Annotated[list[str] | None, Query(max_length=len(QUERIES))] = None,
 ) -> dict:
     """Query analytics: most asked topics, outcomes and resolved rate per topic, most cited
-    articles, weakest topics, documentation gaps, cost and latency per topic."""
+    articles, weakest topics, documentation gaps, cost and latency per topic. 30 and 90 days are
+    recomputed by the scheduler, not on each request."""
     async with db_manager.session_factory() as session:
-        return await build_insights(session, days, only)
+        return await cached_insights(session, days, only)
 
 
 class ModeRequest(BaseModel):
