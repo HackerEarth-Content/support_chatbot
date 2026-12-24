@@ -229,7 +229,8 @@ opened and returns `{"test_reference"}`; `POST /v1/conversations/{id}/handoff {"
 "test_reference"?, "details"?}` creates a HubSpot ticket with the redacted transcript (201
 `{"ticket_id"}`; again returns the same ticket, 200), closes the chat (further messages get 409),
 counts it as resolved, then adds a short model-written note to it.
-The typed address is marked unverified, goes to the ticket only and is never linked to a HubSpot
+The address's domain must accept mail (else 422). `details` is at most 500 characters, and at least
+10 when there is no chat to send (else 400). The typed address is marked unverified, goes to the ticket only and is never linked to a HubSpot
 contact.
 Sending answers `202 {"job_id"}` when slow (see Speed). HubSpot gets 5 s in all.
 Needs `SUPPORT_PIPELINE_ID` (the only pipeline tickets are created in; `HUBSPOT_TICKET_STAGE`
