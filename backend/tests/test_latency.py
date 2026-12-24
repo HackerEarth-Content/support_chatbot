@@ -207,7 +207,7 @@ async def test_every_route_starts_its_response_within_budget(seeded, monkeypatch
             "POST",
             f"{base}/handoff",
             headers=user,
-            json={"contact_email": "a@example.com"},
+            json={"contact_email": "a@example.com", "details": "The test link says expired"},
             runs=1,
         )
 

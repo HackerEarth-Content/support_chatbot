@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckIcon } from "@support/brand/icons";
 import { ApiError } from "@support/brand/http";
+import { emailProblem } from "../email";
 import { waitCopy } from "../errors";
 
 export type HandoffRequest = { contact_email: string; test_reference: string; details: string };
@@ -18,14 +19,16 @@ type Step = { kind: "editing"; error: string | null } | { kind: "sending" } | { 
 /** The sliding bar always plays in full, however quickly the request is accepted. */
 const SEND_ANIMATION_MS = 1500;
 
-/** Stricter than the browser's own check, which accepts "name@domain". */
-const EMAIL = /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/;
+// The server enforces both (api/chat_routes.py). The minimum applies only when there is no chat.
+const MIN_DETAILS = 10;
+const MAX_DETAILS = 500;
 
 /** "Talk to a person": the user leaves an email, then it becomes a ticket. */
 export function HandoffPanel({ open, confirm, onClose, onStartOver, needsDetails }: Props) {
   const [step, setStep] = useState<Step>({ kind: "editing", error: null });
   const [email, setEmail] = useState("");
   const [emailLeft, setEmailLeft] = useState(false); // judged only once they move on
+  const [refused, setRefused] = useState(false); // by the server: the domain takes no mail
   const [testReference, setTestReference] = useState("");
   const [details, setDetails] = useState("");
   const firstField = useRef<HTMLInputElement>(null);
@@ -38,8 +41,15 @@ export function HandoffPanel({ open, confirm, onClose, onStartOver, needsDetails
       .catch(() => {});
   }, [open]);
 
-  const emailOk = EMAIL.test(email.trim());
-  const emailWrong = emailLeft && email !== "" && !emailOk;
+  const problem = emailProblem(email.trim());
+  const emailError = refused ? "This address can't receive mail. Check it for typos." : emailLeft && email ? problem : null;
+
+  const detailsTooShort = needsDetails && details.trim().length < MIN_DETAILS;
+
+  // Once the field is usable again, put the cursor where the fix is needed.
+  useEffect(() => {
+    if (refused && step.kind === "editing") firstField.current?.focus({ preventScroll: true });
+  }, [refused, step.kind]);
 
   const send = async () => {
     setStep({ kind: "sending" });
@@ -51,11 +61,9 @@ export function HandoffPanel({ open, confirm, onClose, onStartOver, needsDetails
       setStep({ kind: "sent" });
     } catch (error) {
       const wait = error instanceof ApiError && error.retryAfterSeconds ? ` in ${waitCopy(error.retryAfterSeconds)}` : "";
-      const message =
-        error instanceof ApiError && error.status === 422
-          ? "Check your email address: it can't receive mail."
-          : `Couldn't reach the support team. Try again${wait}.`;
-      setStep({ kind: "editing", error: message });
+      const badAddress = error instanceof ApiError && error.status === 422;
+      setRefused(badAddress); // shown under the field, not by the button
+      setStep({ kind: "editing", error: badAddress ? null : `Couldn't reach the support team. Try again${wait}.` });
     }
   };
 
@@ -78,7 +86,7 @@ export function HandoffPanel({ open, confirm, onClose, onStartOver, needsDetails
           className="handoff-form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (emailOk) void send();
+            if (!problem && !detailsTooShort) void send();
           }}
         >
           <label htmlFor="handoff-email" className="label">
@@ -93,14 +101,14 @@ export function HandoffPanel({ open, confirm, onClose, onStartOver, needsDetails
             autoComplete="email"
             value={email}
             disabled={step.kind !== "editing"}
-            onChange={(event) => setEmail(event.target.value)}
+            onChange={(event) => (setEmail(event.target.value), setRefused(false))}
             onBlur={() => setEmailLeft(true)}
-            aria-invalid={emailWrong}
-            aria-describedby={emailWrong ? "handoff-email-error" : undefined}
+            aria-invalid={emailError !== null}
+            aria-describedby={emailError ? "handoff-email-error" : undefined}
           />
-          {emailWrong && (
+          {emailError && (
             <p id="handoff-email-error" className="handoff-error" role="alert">
-              Enter a full email address, like name@example.com.
+              {emailError}
             </p>
           )}
           <label htmlFor="handoff-test" className="label">
@@ -124,13 +132,18 @@ export function HandoffPanel({ open, confirm, onClose, onStartOver, needsDetails
           <textarea
             id="handoff-details"
             rows={3}
-            maxLength={1000}
+            maxLength={MAX_DETAILS}
+            aria-describedby="handoff-details-hint"
             required={needsDetails}
             placeholder="For example, the exact error message"
             value={details}
             disabled={step.kind !== "editing"}
             onChange={(event) => setDetails(event.target.value)}
           />
+          <p id="handoff-details-hint" className="handoff-intro">
+            {needsDetails && `At least ${MIN_DETAILS} characters. `}
+            {details.length}/{MAX_DETAILS}
+          </p>
           {!needsDetails && <p className="handoff-intro">Your chat is sent to the support team with this request.</p>}
           {step.kind === "sending" && (
             <div className="handoff-sending" role="status">
@@ -147,7 +160,7 @@ export function HandoffPanel({ open, confirm, onClose, onStartOver, needsDetails
             <button
               type="submit"
               className="btn-primary"
-              disabled={step.kind !== "editing" || !emailOk || (needsDetails && !details.trim())}
+              disabled={step.kind !== "editing" || problem !== null || refused || detailsTooShort}
             >
               Send to support
             </button>

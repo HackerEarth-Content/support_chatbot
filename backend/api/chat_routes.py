@@ -61,6 +61,7 @@ from services.turn_stream import follow_turn, start_turn_stream
 router = APIRouter(prefix="/v1/conversations", tags=["chat"])
 
 MAX_MESSAGE_CHARACTERS = 2000
+MIN_DETAILS_CHARACTERS = 10  # asked only when there is no chat to send
 _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
@@ -337,11 +338,24 @@ class HandoffIn(BaseModel):
     # Where support replies. This and the fields below go to the ticket, never stored here.
     contact_email: EmailStr
     test_reference: str = Field("", max_length=300)  # test or event name, or test link
-    details: str = Field("", max_length=1000)
+    details: str = Field("", max_length=500)
 
 
 class HandoffOut(BaseModel):
     ticket_id: str
+
+
+async def _require_details(session: AsyncSession, conversation_id: UUID, details: str) -> None:
+    """Without a chat, what the candidate typed is all support gets."""
+    if len(details.strip()) >= MIN_DETAILS_CHARACTERS:
+        return
+    query = select(Message.id).where(Message.conversation_id == conversation_id).limit(1)
+    if await session.scalar(query) is None:
+        # 400, not 422: the widget reads 422 as a refused email address.
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Describe what went wrong in at least {MIN_DETAILS_CHARACTERS} characters",
+        )
 
 
 async def _require_handoff(session: AsyncSession) -> None:
@@ -382,6 +396,7 @@ async def confirm_handoff(
     client = _require_client(request)
     await _require_handoff(session)
     await _own_conversation(session, conversation_id, caller)
+    await _require_details(session, conversation_id, body.details)
     await session.close()
     factory = db_manager.session_factory
 

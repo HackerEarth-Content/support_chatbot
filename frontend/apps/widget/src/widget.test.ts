@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@support/brand/http";
+import { emailProblem } from "./email";
 import { answerToRate, chatReducer, initialChat, isBusy, type ChatState } from "./chatState";
 import { errorCopy, waitCopy } from "./errors";
 import { renderMarkdown } from "./markdown";
@@ -156,5 +157,20 @@ describe("sessionTokens", () => {
     expect(await token(false)).toBe("t1");
     expect(await token(true)).toBe("t2");
     vi.unstubAllGlobals();
+  });
+});
+
+describe("emailProblem", () => {
+  it("accepts real addresses, including Gmail dots and tags", () => {
+    for (const address of ["asha.rao@gmail.com", "asha.rao+test@gmail.com", "al@company.co.in"])
+      expect(emailProblem(address)).toBeNull();
+  });
+
+  it("catches partial, misspelt and impossible Gmail addresses", () => {
+    expect(emailProblem("asha@gmail")).toContain("full email");
+    expect(emailProblem("asha.rao@gmial.com")).toBe("Did you mean asha.rao@gmail.com?");
+    expect(emailProblem("asha@company.con")).toBe("Did you mean asha@company.com?");
+    for (const address of ["asha@gmail.com", "asha..rao@gmail.com", "asha_rao1@gmail.com"])
+      expect(emailProblem(address)).toContain("Gmail");
   });
 });

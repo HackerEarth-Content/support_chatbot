@@ -409,6 +409,9 @@ body {
 .handoff input:focus-visible {
   border-color: var(--accent);
 }
+.handoff input[aria-invalid="true"] {
+  border-color: var(--state-error);
+}
 .feedback-actions {
   display: flex;
   gap: var(--space-3);
