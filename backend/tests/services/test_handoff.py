@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from email_validator import EmailNotValidError
 from sqlalchemy import select
 
 from core.auth import Caller
@@ -378,3 +379,35 @@ async def test_data_erased_while_hubspot_answers_leaves_nothing_behind(session_f
             await _send(session_factory, conversation, http)
 
     assert await _handoff_rows(session_factory) == []
+
+
+@pytest.mark.parametrize("deliverable", [True, False])
+async def test_an_address_must_be_able_to_receive_mail(monkeypatch, deliverable):
+    def check(address, **options):
+        assert options["check_deliverability"]
+        if not deliverable:
+            raise EmailNotValidError("no mail server")
+
+    monkeypatch.setattr(handoff, "validate_email", check)
+
+    assert await handoff.can_receive_mail("asha@gmial.test") is deliverable
+
+
+async def test_the_note_is_written_from_the_form_without_the_email(session_factory, monkeypatch):
+    seen = []
+
+    async def haiku(*args):
+        seen.append(args[5])
+        return None
+
+    async def normal(_):
+        return SimpleNamespace(mode=ServiceMode.NORMAL)
+
+    monkeypatch.setattr(handoff, "ask_haiku", haiku)
+    monkeypatch.setattr(service_mode, "current_state", normal)
+    conversation = await _conversation(session_factory)
+    intro = handoff.ticket_intro(_EMAIL, "Demo test", "The link says expired")
+
+    await handoff.add_note(session_factory, None, conversation.id, _CALLER, "1", intro)
+
+    assert "The link says expired" in seen[0] and _EMAIL not in seen[0]

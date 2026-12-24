@@ -386,6 +386,10 @@ async def confirm_handoff(
     factory = db_manager.session_factory
 
     async def work() -> JSONResponse:
+        if not await handoff.can_receive_mail(body.contact_email):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "This email address cannot receive mail"
+            )
         try:
             ticket_id, created = await handoff.create_ticket(
                 factory,

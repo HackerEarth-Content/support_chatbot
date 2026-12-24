@@ -118,6 +118,7 @@ async def test_every_route_starts_its_response_within_budget(seeded, monkeypatch
     monkeypatch.setattr(chat, "run_turn", _reply)
     monkeypatch.setattr(handoff, "add_note", _slow(None))
     monkeypatch.setattr(handoff, "create_ticket", _slow(("1", True)))
+    monkeypatch.setattr(handoff, "can_receive_mail", _slow(True))  # a DNS lookup
     monkeypatch.setattr(pipeline, "untracked_feed_events", _slow([]))
     monkeypatch.setattr(
         pipeline, "submit_url", _slow(pipeline.SubmitOutcome("created", 1, "Event"))
