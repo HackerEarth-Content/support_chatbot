@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import type { AdminApi, HandoffGroup, HandoffReport } from "../api";
 import { LineChart } from "../components/LineChart";
 import { ErrorNote, Loading, Panel, Segmented } from "../components/ui";
@@ -19,10 +19,21 @@ const MEANING = {
 
 /** A label that explains itself on hover or keyboard focus. */
 function Hint({ text, children }: { text: string; children: ReactNode }) {
+  const tip = useRef<HTMLSpanElement>(null);
+  // A popover sits above every scroller and panel; it is placed under the label as it opens.
+  const show = (event: SyntheticEvent<HTMLElement>) => {
+    const box = tip.current!;
+    const label = event.currentTarget.getBoundingClientRect();
+    box.togglePopover(true);
+    const below = label.bottom + 6;
+    box.style.top = `${below + box.offsetHeight > innerHeight ? label.top - box.offsetHeight - 6 : below}px`;
+    box.style.left = `${Math.max(8, Math.min(label.left, document.documentElement.clientWidth - box.offsetWidth - 8))}px`;
+  };
+  const hide = () => tip.current!.togglePopover(false);
   return (
-    <span className="hint" tabIndex={0}>
+    <span className="tip" tabIndex={0} onPointerEnter={show} onPointerLeave={hide} onFocus={show} onBlur={hide}>
       {children}
-      <span className="hint-text" role="tooltip">{text}</span>
+      <span ref={tip} className="tip-text" role="tooltip" popover="manual">{text}</span>
     </span>
   );
 }
@@ -92,8 +103,8 @@ export function Handoffs({ api }: { api: AdminApi }) {
           <h1>Handoffs</h1>
           <p className="page-lead">
             Every time the assistant pointed someone to support: about what, and whether it became a ticket.
-            Requests for a person open the ticket form straight away. Actions only staff can take get an answer first,
-            then the form. No message text is kept here.
+            A request for a person, or for something only staff can do, gets a button that opens the ticket form. No
+            message text is kept here.
           </p>
         </div>
         <Segmented label="Period" value={days} onChange={setDays} options={[7, 30, 90].map((value) => ({ value, label: `${value} days` }))} />
